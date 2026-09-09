@@ -37,6 +37,13 @@ class ActivityRow(TypedDict):
     created_at: str
 
 
+class DashboardActivityRow(ActivityRow):
+    """Global activity feed row with the related issue identity."""
+
+    issue_id: int
+    issue_title: str
+
+
 def changed_fields(issue: Issue, cleaned: dict) -> list[ActivityChange]:
     """Return trackable fields whose persisted value differs from the edit."""
     changes: list[ActivityChange] = []

@@ -23,10 +23,10 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
                     issue["title"],
                     size="2",
                     weight="medium",
-                    style={"color": styles.TEXT_PRIMARY},
                 ),
                 href="/issues/" + issue["id"].to_string(),
                 underline="none",
+                style=styles.LINK,
             )
         ),
         rx.table.cell(status_badge(issue["status"])),
@@ -59,6 +59,7 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
                 spacing="2",
             )
         ),
+        style=styles.LIST_ROW_HOVER,
     )
 
 
@@ -84,18 +85,10 @@ def issues() -> rx.Component:
             ),
             rx.button(
                 "+ New Issue",
-                variant="outline",
+                variant="solid",
                 size="2",
                 on_click=AppState.open_create_issue,
-                style={
-                    "color": styles.TEXT_PRIMARY,
-                    "borderColor": styles.BORDER,
-                    "backgroundColor": styles.BG_SURFACE,
-                    "_hover": {
-                        "backgroundColor": styles.BG_PAGE,
-                        "color": styles.TEXT_PRIMARY,
-                    },
-                },
+                style=styles.PRIMARY_BUTTON,
             ),
             justify="between",
             align="start",

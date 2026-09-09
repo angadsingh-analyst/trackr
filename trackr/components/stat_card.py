@@ -5,8 +5,20 @@ import reflex as rx
 from trackr import styles
 
 
-def stat_card(title: str, value, subtitle: str = "") -> rx.Component:
-    """Render a single dashboard metric card."""
+def stat_card(
+    title: str,
+    value,
+    subtitle: str = "",
+    accent: str | None = None,
+) -> rx.Component:
+    """Render a single dashboard metric card with an optional top accent."""
+    card_style: dict = {
+        "backgroundColor": styles.BG_SURFACE,
+        "borderColor": styles.BORDER,
+        "transition": styles.TRANSITION,
+    }
+    if accent:
+        card_style["borderTop"] = f"3px solid {accent}"
     return rx.box(
         rx.text(
             title,
@@ -29,8 +41,5 @@ def stat_card(title: str, value, subtitle: str = "") -> rx.Component:
             ),
         ),
         class_name="rounded-md border p-6",
-        style={
-            "backgroundColor": styles.BG_SURFACE,
-            "borderColor": styles.BORDER,
-        },
+        style=card_style,
     )

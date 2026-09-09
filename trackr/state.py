@@ -10,7 +10,7 @@ import reflex as rx
 from sqlalchemy import delete
 from sqlmodel import case, or_, select
 
-from trackr.activity import ActivityRow, changed_fields, to_activity_row
+from trackr.activity import ActivityRow, DashboardActivityRow, changed_fields, to_activity_row
 from trackr.analytics import (
     ActiveIssueRow,
     AssigneeRow,
@@ -25,7 +25,9 @@ from trackr.analytics import (
     created_vs_resolved,
     critical_unresolved,
     most_active_issues as load_most_active_issues,
+    needs_attention as load_needs_attention,
     priority_breakdown,
+    recent_activity_feed,
     reopened_issue_count,
     resolution_from_rows,
     resolved_issue_rows,
@@ -51,7 +53,7 @@ from trackr.models import Issue, IssueActivity, utc_now
 
 logger = logging.getLogger(__name__)
 
-RECENT_ISSUE_LIMIT = 4
+RECENT_ISSUE_LIMIT = 5
 ISSUE_DETAIL_ROUTE = "/issues/[issue_id]"
 
 
@@ -212,6 +214,12 @@ class AppState(rx.State):
     critical_issues: str = "0"
     resolved_issues: str = "0"
     resolution_rate: str = "0%"
+    dashboard_critical_unresolved: int = 0
+    dashboard_in_progress: int = 0
+    dashboard_avg_resolution_hours: float | None = None
+    needs_attention: list[OldestRow] = []
+    dashboard_recent_activity: list[DashboardActivityRow] = []
+    dashboard_created_vs_resolved: list[CreatedResolvedRow] = []
     show_create_issue: bool = False
     form_error: str = ""
     show_edit_issue: bool = False
@@ -318,20 +326,53 @@ class AppState(rx.State):
             if row["hours"] is not None
         ]
 
+    @rx.var
+    def dashboard_avg_resolution_label(self) -> str:
+        hours = self.dashboard_avg_resolution_hours
+        if hours is None:
+            return "—"
+        if hours < 48:
+            return f"{hours:.1f} hours"
+        return f"{hours / 24:.1f} days"
+
     def load_dashboard_data(self):
-        """Load every issue for dashboard stats. Ignores /issues filters."""
+        """Load unfiltered operational overview data for the dashboard."""
+        now = utc_now()
         with rx.session() as session:
-            statement = select(Issue).order_by(Issue.created_at.desc())
-            records = list(session.exec(statement).all())
+            (
+                total,
+                open_count,
+                in_progress_count,
+                resolved_count,
+                rate,
+            ) = status_summary(session)
+            unresolved_count, _unresolved_rate = critical_unresolved(session)
+            avg_hours, _median, _by_priority = resolution_from_rows(
+                resolved_issue_rows(session)
+            )
+            recent_records = list(
+                session.exec(
+                    select(Issue).order_by(Issue.created_at.desc()).limit(
+                        RECENT_ISSUE_LIMIT
+                    )
+                ).all()
+            )
+            attention = load_needs_attention(session, now)
+            activity = recent_activity_feed(session, _format_datetime)
+            trend = created_vs_resolved(session)
 
-        rows = [_to_issue_row(issue) for issue in records]
-        open_count, critical_count, resolved_count, rate = _summarize(records)
-
-        self.recent_issues = rows[:RECENT_ISSUE_LIMIT]
         self.open_issues = str(open_count)
-        self.critical_issues = str(critical_count)
+        self.critical_issues = str(unresolved_count)
         self.resolved_issues = str(resolved_count)
-        self.resolution_rate = rate
+        self.resolution_rate = f"{rate:.1f}%"
+        self.dashboard_critical_unresolved = unresolved_count
+        self.dashboard_in_progress = in_progress_count
+        self.dashboard_avg_resolution_hours = avg_hours
+        self.recent_issues = [_to_issue_row(issue) for issue in recent_records]
+        self.needs_attention = attention
+        self.dashboard_recent_activity = activity
+        self.dashboard_created_vs_resolved = trend
+        self.has_issues = total > 0
 
     def load_issues(self):
         """Load filtered and sorted issues for the Issues table."""

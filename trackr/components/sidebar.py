@@ -13,13 +13,17 @@ NAV_ITEMS = [
 ]
 
 
-def _nav_link(label: str, href: str) -> rx.Component:
-    is_active = rx.cond(
+def _is_active(href: str):
+    return rx.cond(
         href == "/issues",
         (AppState.router.route_id == "/issues")
         | (AppState.router.route_id == "/issues/[issue_id]"),
         AppState.router.url.path == href,
     )
+
+
+def _nav_link(label: str, href: str) -> rx.Component:
+    is_active = _is_active(href)
     return rx.link(
         rx.box(
             rx.text(
@@ -27,23 +31,54 @@ def _nav_link(label: str, href: str) -> rx.Component:
                 size="2",
                 weight=rx.cond(is_active, "medium", "regular"),
             ),
-            class_name="rounded-md px-3 py-2 transition-colors",
+            class_name="rounded-md px-3 py-2",
             style={
                 "backgroundColor": rx.cond(
                     is_active,
-                    "#F3F4F6",
+                    styles.ACCENT_TINT,
                     "transparent",
                 ),
                 "color": rx.cond(
                     is_active,
-                    styles.TEXT_PRIMARY,
+                    styles.ACCENT,
                     styles.TEXT_SECONDARY,
                 ),
+                "transition": styles.TRANSITION,
+                "_hover": {
+                    "backgroundColor": rx.cond(
+                        is_active,
+                        styles.ACCENT_TINT,
+                        styles.BG_SECONDARY,
+                    ),
+                    "color": rx.cond(
+                        is_active,
+                        styles.ACCENT,
+                        styles.TEXT_PRIMARY,
+                    ),
+                },
             },
         ),
         href=href,
         underline="none",
         width="100%",
+    )
+
+
+def _mobile_link(label: str, href: str) -> rx.Component:
+    is_active = _is_active(href)
+    return rx.link(
+        rx.text(
+            label,
+            size="1",
+            weight=rx.cond(is_active, "medium", "regular"),
+        ),
+        href=href,
+        underline="none",
+        style={
+            "color": rx.cond(is_active, styles.ACCENT, styles.TEXT_SECONDARY),
+            "transition": styles.TRANSITION,
+            "_hover": {"color": styles.ACCENT_HOVER},
+        },
     )
 
 
@@ -55,7 +90,7 @@ def sidebar() -> rx.Component:
                 rx.heading(
                     "Trackr",
                     size="5",
-                    weight="medium",
+                    weight="bold",
                     style={"color": styles.TEXT_PRIMARY},
                 ),
                 rx.text(
@@ -94,20 +129,12 @@ def mobile_nav() -> rx.Component:
             rx.heading(
                 "Trackr",
                 size="4",
-                weight="medium",
+                weight="bold",
                 style={"color": styles.TEXT_PRIMARY},
             ),
             rx.spacer(),
             rx.hstack(
-                *[
-                    rx.link(
-                        rx.text(item["label"], size="1"),
-                        href=item["href"],
-                        underline="none",
-                        style={"color": styles.TEXT_SECONDARY},
-                    )
-                    for item in NAV_ITEMS
-                ],
+                *[_mobile_link(item["label"], item["href"]) for item in NAV_ITEMS],
                 spacing="4",
                 wrap="wrap",
                 justify="end",

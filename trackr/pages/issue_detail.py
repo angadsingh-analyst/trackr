@@ -18,7 +18,7 @@ def _breadcrumb() -> rx.Component:
             href="/issues",
             size="2",
             underline="none",
-            style={"color": styles.TEXT_SECONDARY},
+            style=styles.LINK,
         ),
         rx.text("/", size="2", style={"color": styles.TEXT_MUTED}),
         rx.text(
@@ -121,11 +121,7 @@ def _found_content() -> rx.Component:
                 variant="outline",
                 size="2",
                 on_click=AppState.open_edit_issue(AppState.detail_issue_id),
-                style={
-                    "color": styles.TEXT_PRIMARY,
-                    "borderColor": styles.BORDER,
-                    "backgroundColor": styles.BG_SURFACE,
-                },
+                style=styles.OUTLINE_BUTTON,
             ),
             rx.button(
                 "Delete Issue",

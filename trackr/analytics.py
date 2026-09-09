@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import statistics
 from calendar import month_abbr
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, TypedDict
 
 from sqlalchemy import distinct
-from sqlmodel import Session, extract, func, select
+from sqlmodel import Session, case, extract, func, select
 
+from trackr.activity import DashboardActivityRow, to_activity_row
 from trackr.constants import (
     ACTIVITY_FIELD_CHANGED,
     CATEGORIES,
@@ -384,3 +386,69 @@ def most_active_issues(session: Session) -> list[ActiveIssueRow]:
         }
         for issue_id, title, count in rows
     ]
+
+
+NEEDS_ATTENTION_LIMIT = 5
+RECENT_ACTIVITY_LIMIT = 6
+
+
+def needs_attention(
+    session: Session,
+    now: datetime,
+    limit: int = NEEDS_ATTENTION_LIMIT,
+) -> list[OldestRow]:
+    """Unresolved issues ranked Critical→Low, then oldest first."""
+    priority_rank = case(
+        *[
+            (Issue.priority == name, index)
+            for index, name in enumerate(PRIORITY_SORT_ORDER)
+        ],
+        else_=len(PRIORITY_SORT_ORDER),
+    )
+    rows = session.exec(
+        select(
+            Issue.id,
+            Issue.title,
+            Issue.status,
+            Issue.priority,
+            Issue.created_at,
+        )
+        .where(Issue.status != "Resolved")
+        .order_by(priority_rank, Issue.created_at.asc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "id": int(issue_id or 0),
+            "title": title,
+            "status": status,
+            "priority": priority,
+            "age_days": round(_age_days(now, created_at), 1),
+        }
+        for issue_id, title, status, priority, created_at in rows
+    ]
+
+
+def recent_activity_feed(
+    session: Session,
+    format_datetime: Callable[[datetime | None], str],
+    limit: int = RECENT_ACTIVITY_LIMIT,
+) -> list[DashboardActivityRow]:
+    """Latest activity rows joined to Issue, newest first."""
+    rows = session.exec(
+        select(IssueActivity, Issue)
+        .join(Issue, IssueActivity.issue_id == Issue.id)
+        .order_by(IssueActivity.created_at.desc(), IssueActivity.id.desc())
+        .limit(limit)
+    ).all()
+    feed: list[DashboardActivityRow] = []
+    for activity, issue in rows:
+        mapped = to_activity_row(activity, format_datetime)
+        feed.append(
+            {
+                **mapped,
+                "issue_id": int(issue.id or 0),
+                "issue_title": issue.title,
+            }
+        )
+    return feed
