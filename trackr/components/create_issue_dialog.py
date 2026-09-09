@@ -52,7 +52,7 @@ def create_issue_dialog() -> rx.Component:
                         ),
                     ),
                     rx.vstack(
-                        _label("Title"),
+                        _label("Title *"),
                         rx.input(
                             name="title",
                             placeholder="Authentication timeout on Safari",
@@ -121,11 +121,18 @@ def create_issue_dialog() -> rx.Component:
                             variant="outline",
                             color_scheme="gray",
                             on_click=AppState.close_create_issue,
+                            disabled=AppState.is_creating_issue,
+                            style=styles.SECONDARY_BUTTON,
                         ),
                         rx.button(
-                            "Create Issue",
+                            rx.cond(
+                                AppState.is_creating_issue,
+                                "Creating...",
+                                "Create Issue",
+                            ),
                             type="submit",
                             variant="solid",
+                            disabled=AppState.is_creating_issue,
                             style=styles.PRIMARY_BUTTON,
                         ),
                         spacing="3",
@@ -139,6 +146,7 @@ def create_issue_dialog() -> rx.Component:
                 on_submit=AppState.create_issue,
                 reset_on_submit=True,
                 width="100%",
+                key=AppState.create_form_key.to_string(),
             ),
             max_width="480px",
         ),

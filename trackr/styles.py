@@ -67,3 +67,27 @@ LIST_ROW_HOVER = {
     "transition": TRANSITION,
     "_hover": {"backgroundColor": BG_SECONDARY},
 }
+
+SECONDARY_BUTTON = {
+    "color": TEXT_PRIMARY,
+    "borderColor": BORDER,
+    "backgroundColor": BG_SURFACE,
+    "transition": TRANSITION,
+    "_hover": {
+        "backgroundColor": BG_SECONDARY,
+        "color": TEXT_PRIMARY,
+        "borderColor": BORDER,
+    },
+}
+
+DESTRUCTIVE_BUTTON = {
+    "backgroundColor": ACCENT_CRITICAL,
+    "color": BG_SURFACE,
+    "borderColor": ACCENT_CRITICAL,
+    "transition": TRANSITION,
+    "_hover": {
+        "backgroundColor": ACCENT_CRITICAL,
+        "color": BG_SURFACE,
+        "opacity": "0.9",
+    },
+}

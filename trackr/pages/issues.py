@@ -8,6 +8,7 @@ from trackr.components.create_issue_dialog import create_issue_dialog
 from trackr.components.delete_issue_dialog import delete_issue_dialog
 from trackr.components.edit_issue_dialog import edit_issue_dialog
 from trackr.components.issue_filters import issue_filters
+from trackr.components.loading import loading_indicator
 from trackr.state import AppState, IssueRow
 from trackr.template import template
 
@@ -63,6 +64,94 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
     )
 
 
+def _issues_table() -> rx.Component:
+    return rx.box(
+        rx.table.root(
+            rx.table.header(
+                rx.table.row(
+                    rx.table.column_header_cell("ID"),
+                    rx.table.column_header_cell("Title"),
+                    rx.table.column_header_cell("Status"),
+                    rx.table.column_header_cell("Priority"),
+                    rx.table.column_header_cell("Category"),
+                    rx.table.column_header_cell("Assignee"),
+                    rx.table.column_header_cell("Created"),
+                    rx.table.column_header_cell("Actions"),
+                )
+            ),
+            rx.table.body(
+                rx.foreach(AppState.issues, _issue_table_row),
+            ),
+            width="100%",
+            variant="ghost",
+            size="2",
+            style={"minWidth": "760px"},
+        ),
+        class_name="mt-6 overflow-x-auto rounded-md border",
+        style={
+            "backgroundColor": styles.BG_SURFACE,
+            "borderColor": styles.BORDER,
+        },
+    )
+
+
+def _issues_body() -> rx.Component:
+    return rx.box(
+        issue_filters(),
+        rx.cond(
+            AppState.issues.length() > 0,
+            _issues_table(),
+            rx.cond(
+                AppState.has_issues,
+                rx.box(
+                    rx.text(
+                        "No issues match your filters.",
+                        size="2",
+                        style={"color": styles.TEXT_SECONDARY},
+                    ),
+                    rx.text(
+                        "Try adjusting your search or filters.",
+                        size="2",
+                        class_name="mt-2",
+                        style={"color": styles.TEXT_MUTED},
+                    ),
+                    rx.button(
+                        "Clear filters",
+                        variant="ghost",
+                        size="2",
+                        on_click=AppState.clear_filters,
+                        class_name="mt-3",
+                        style={"color": styles.TEXT_PRIMARY},
+                    ),
+                    class_name="mt-6 rounded-md border p-8",
+                    style={
+                        "backgroundColor": styles.BG_SURFACE,
+                        "borderColor": styles.BORDER,
+                    },
+                ),
+                rx.box(
+                    rx.text(
+                        "No issues yet.",
+                        size="2",
+                        style={"color": styles.TEXT_SECONDARY},
+                    ),
+                    rx.text(
+                        "Create your first issue to get started.",
+                        size="2",
+                        class_name="mt-2",
+                        style={"color": styles.TEXT_MUTED},
+                    ),
+                    class_name="mt-6 rounded-md border p-8",
+                    style={
+                        "backgroundColor": styles.BG_SURFACE,
+                        "borderColor": styles.BORDER,
+                    },
+                ),
+            ),
+        ),
+    )
+
+
 @rx.page(route="/issues", title="Issues", on_load=AppState.load_issues)
 @template
 def issues() -> rx.Component:
@@ -99,71 +188,9 @@ def issues() -> rx.Component:
         create_issue_dialog(),
         edit_issue_dialog(),
         delete_issue_dialog(),
-        issue_filters(),
         rx.cond(
-            AppState.issues.length() > 0,
-            rx.box(
-                rx.table.root(
-                    rx.table.header(
-                        rx.table.row(
-                            rx.table.column_header_cell("ID"),
-                            rx.table.column_header_cell("Title"),
-                            rx.table.column_header_cell("Status"),
-                            rx.table.column_header_cell("Priority"),
-                            rx.table.column_header_cell("Category"),
-                            rx.table.column_header_cell("Assignee"),
-                            rx.table.column_header_cell("Created"),
-                            rx.table.column_header_cell("Actions"),
-                        )
-                    ),
-                    rx.table.body(
-                        rx.foreach(AppState.issues, _issue_table_row),
-                    ),
-                    width="100%",
-                    variant="ghost",
-                    size="2",
-                ),
-                class_name="mt-6 overflow-x-auto rounded-md border",
-                style={
-                    "backgroundColor": styles.BG_SURFACE,
-                    "borderColor": styles.BORDER,
-                },
-            ),
-            rx.cond(
-                AppState.has_issues,
-                rx.box(
-                    rx.text(
-                        "No issues match your current filters.",
-                        size="2",
-                        style={"color": styles.TEXT_SECONDARY},
-                    ),
-                    rx.button(
-                        "Clear filters",
-                        variant="ghost",
-                        size="2",
-                        on_click=AppState.clear_filters,
-                        class_name="mt-3",
-                        style={"color": styles.TEXT_PRIMARY},
-                    ),
-                    class_name="mt-6 rounded-md border p-8",
-                    style={
-                        "backgroundColor": styles.BG_SURFACE,
-                        "borderColor": styles.BORDER,
-                    },
-                ),
-                rx.box(
-                    rx.text(
-                        "No issues yet. Use + New Issue to add one, or seed the "
-                        "database with `uv run python -m trackr.seed`.",
-                        size="2",
-                        style={"color": styles.TEXT_SECONDARY},
-                    ),
-                    class_name="mt-6 rounded-md border p-8",
-                    style={
-                        "backgroundColor": styles.BG_SURFACE,
-                        "borderColor": styles.BORDER,
-                    },
-                ),
-            ),
+            AppState.issues_loaded,
+            _issues_body(),
+            loading_indicator(),
         ),
     )

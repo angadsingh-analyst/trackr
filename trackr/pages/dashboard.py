@@ -6,6 +6,7 @@ from trackr import styles
 from trackr.activity import DashboardActivityRow
 from trackr.analytics import OldestRow
 from trackr.components.badge import priority_badge, status_badge
+from trackr.components.loading import loading_indicator
 from trackr.components.stat_card import stat_card
 from trackr.state import AppState, IssueRow
 from trackr.template import template
@@ -191,134 +192,143 @@ def dashboard() -> rx.Component:
             class_name="mt-2",
             style={"color": styles.TEXT_SECONDARY},
         ),
-        rx.grid(
-            stat_card(
-                "Open Issues",
-                AppState.open_issues,
-                accent=styles.STATUS_OPEN_FG,
-            ),
-            stat_card(
-                "Critical Unresolved",
-                AppState.dashboard_critical_unresolved,
-                accent=styles.PRIORITY_CRITICAL_FG,
-            ),
-            stat_card(
-                "In Progress",
-                AppState.dashboard_in_progress,
-                accent=styles.STATUS_IN_PROGRESS_FG,
-            ),
-            stat_card(
-                "Resolution Rate",
-                AppState.resolution_rate,
-                accent=styles.STATUS_RESOLVED_FG,
-            ),
-            stat_card(
-                "Average Resolution Time",
-                AppState.dashboard_avg_resolution_label,
-                accent=styles.ACCENT,
-            ),
-            columns=rx.breakpoints(initial="1", sm="2", lg="3"),
-            spacing="4",
-            width="100%",
-        ),
-        _panel(
-            _panel_title("Needs Attention"),
-            rx.cond(
-                AppState.needs_attention.length() > 0,
-                rx.box(
-                    rx.foreach(AppState.needs_attention, _attention_row),
-                    class_name="mt-2",
-                ),
-                rx.text(
-                    "Nothing needs attention.",
-                    size="2",
-                    class_name="mt-4",
-                    style={"color": styles.TEXT_SECONDARY},
-                ),
-            ),
-        ),
-        rx.grid(
-            _panel(
-                _panel_title("Recent Issues"),
-                rx.cond(
-                    AppState.recent_issues.length() > 0,
-                    rx.box(
-                        rx.foreach(AppState.recent_issues, _recent_issue_row),
-                        class_name="mt-2",
+        rx.cond(
+            AppState.dashboard_loaded,
+            rx.vstack(
+                rx.grid(
+                    stat_card(
+                        "Open Issues",
+                        AppState.open_issues,
+                        accent=styles.STATUS_OPEN_FG,
                     ),
-                    rx.text(
-                        "No issues yet.",
-                        size="2",
-                        class_name="mt-4",
-                        style={"color": styles.TEXT_SECONDARY},
+                    stat_card(
+                        "Critical Unresolved",
+                        AppState.dashboard_critical_unresolved,
+                        accent=styles.PRIORITY_CRITICAL_FG,
                     ),
-                ),
-            ),
-            _panel(
-                _panel_title("Recent Activity"),
-                rx.cond(
-                    AppState.dashboard_recent_activity.length() > 0,
-                    rx.box(
-                        rx.foreach(
-                            AppState.dashboard_recent_activity,
-                            _activity_row,
-                        ),
-                        class_name="mt-2",
+                    stat_card(
+                        "In Progress",
+                        AppState.dashboard_in_progress,
+                        accent=styles.STATUS_IN_PROGRESS_FG,
                     ),
-                    rx.text(
-                        "No activity recorded yet.",
-                        size="2",
-                        class_name="mt-4",
-                        style={"color": styles.TEXT_SECONDARY},
+                    stat_card(
+                        "Resolution Rate",
+                        AppState.resolution_rate,
+                        accent=styles.STATUS_RESOLVED_FG,
                     ),
-                ),
-            ),
-            columns=rx.breakpoints(initial="1", lg="2"),
-            spacing="4",
-            width="100%",
-        ),
-        _panel(
-            _panel_title("Created vs Resolved"),
-            rx.cond(
-                AppState.dashboard_created_vs_resolved.length() > 0,
-                rx.recharts.line_chart(
-                    rx.recharts.cartesian_grid(
-                        stroke_dasharray="3 3",
-                        stroke=styles.BORDER,
+                    stat_card(
+                        "Average Resolution Time",
+                        AppState.dashboard_avg_resolution_label,
+                        accent=styles.ACCENT,
                     ),
-                    rx.recharts.line(
-                        data_key="created",
-                        name="Created",
-                        type_="monotone",
-                        stroke=styles.ACCENT,
-                    ),
-                    rx.recharts.line(
-                        data_key="resolved",
-                        name="Resolved",
-                        type_="monotone",
-                        stroke=styles.TEXT_SECONDARY,
-                    ),
-                    rx.recharts.x_axis(data_key="period"),
-                    rx.recharts.y_axis(allow_decimals=False),
-                    rx.recharts.legend(),
-                    rx.recharts.graphing_tooltip(),
-                    data=AppState.dashboard_created_vs_resolved,
-                    height=200,
+                    columns=rx.breakpoints(initial="1", sm="2", lg="3"),
+                    spacing="4",
                     width="100%",
                 ),
-                rx.text(
-                    "No trend data yet.",
-                    size="2",
-                    class_name="mt-4",
-                    style={"color": styles.TEXT_SECONDARY},
+                _panel(
+                    _panel_title("Needs Attention"),
+                    rx.cond(
+                        AppState.needs_attention.length() > 0,
+                        rx.box(
+                            rx.foreach(AppState.needs_attention, _attention_row),
+                            class_name="mt-2",
+                        ),
+                        rx.text(
+                            "Nothing needs attention.",
+                            size="2",
+                            class_name="mt-4",
+                            style={"color": styles.TEXT_SECONDARY},
+                        ),
+                    ),
                 ),
+                rx.grid(
+                    _panel(
+                        _panel_title("Recent Issues"),
+                        rx.cond(
+                            AppState.recent_issues.length() > 0,
+                            rx.box(
+                                rx.foreach(AppState.recent_issues, _recent_issue_row),
+                                class_name="mt-2",
+                            ),
+                            rx.text(
+                                "No issues yet.",
+                                size="2",
+                                class_name="mt-4",
+                                style={"color": styles.TEXT_SECONDARY},
+                            ),
+                        ),
+                    ),
+                    _panel(
+                        _panel_title("Recent Activity"),
+                        rx.cond(
+                            AppState.dashboard_recent_activity.length() > 0,
+                            rx.box(
+                                rx.foreach(
+                                    AppState.dashboard_recent_activity,
+                                    _activity_row,
+                                ),
+                                class_name="mt-2",
+                            ),
+                            rx.text(
+                                "No activity recorded yet.",
+                                size="2",
+                                class_name="mt-4",
+                                style={"color": styles.TEXT_SECONDARY},
+                            ),
+                        ),
+                    ),
+                    columns=rx.breakpoints(initial="1", lg="2"),
+                    spacing="4",
+                    width="100%",
+                ),
+                _panel(
+                    _panel_title("Created vs Resolved"),
+                    rx.cond(
+                        AppState.dashboard_created_vs_resolved.length() > 0,
+                        rx.recharts.line_chart(
+                            rx.recharts.cartesian_grid(
+                                stroke_dasharray="3 3",
+                                stroke=styles.BORDER,
+                            ),
+                            rx.recharts.line(
+                                data_key="created",
+                                name="Created",
+                                type_="monotone",
+                                stroke=styles.ACCENT,
+                            ),
+                            rx.recharts.line(
+                                data_key="resolved",
+                                name="Resolved",
+                                type_="monotone",
+                                stroke=styles.TEXT_SECONDARY,
+                            ),
+                            rx.recharts.x_axis(data_key="period"),
+                            rx.recharts.y_axis(allow_decimals=False),
+                            rx.recharts.legend(),
+                            rx.recharts.graphing_tooltip(),
+                            data=AppState.dashboard_created_vs_resolved,
+                            height=200,
+                            width="100%",
+                        ),
+                        rx.text(
+                            "No trend data yet.",
+                            size="2",
+                            class_name="mt-4",
+                            style={"color": styles.TEXT_SECONDARY},
+                        ),
+                    ),
+                    rx.link(
+                        "View full analytics →",
+                        href="/analytics",
+                        class_name="mt-4 inline-block",
+                        style=styles.LINK,
+                    ),
+                ),
+                spacing="6",
+                width="100%",
+                align="stretch",
             ),
-            rx.link(
-                "View full analytics →",
-                href="/analytics",
-                class_name="mt-4 inline-block",
-                style=styles.LINK,
-            ),
+            loading_indicator(),
         ),
         spacing="6",
         width="100%",

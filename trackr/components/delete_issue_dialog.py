@@ -10,7 +10,11 @@ def delete_issue_dialog() -> rx.Component:
     """Ask for confirmation before deleting an issue."""
     return rx.dialog.root(
         rx.dialog.content(
-            rx.dialog.title("Delete issue?"),
+            rx.dialog.title(
+                "Delete issue #",
+                AppState.delete_issue_id.to_string(),
+                "?",
+            ),
             rx.vstack(
                 rx.text(
                     '"',
@@ -32,16 +36,20 @@ def delete_issue_dialog() -> rx.Component:
                         variant="outline",
                         color_scheme="gray",
                         on_click=AppState.close_delete_issue,
+                        disabled=AppState.is_deleting_issue,
+                        style=styles.SECONDARY_BUTTON,
                     ),
                     rx.button(
-                        "Delete Issue",
+                        rx.cond(
+                            AppState.is_deleting_issue,
+                            "Deleting...",
+                            "Delete Issue",
+                        ),
                         type="button",
                         variant="solid",
                         on_click=AppState.delete_issue,
-                        style={
-                            "backgroundColor": styles.ACCENT_CRITICAL,
-                            "color": styles.BG_SURFACE,
-                        },
+                        disabled=AppState.is_deleting_issue,
+                        style=styles.DESTRUCTIVE_BUTTON,
                     ),
                     spacing="3",
                     width="100%",

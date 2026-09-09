@@ -7,6 +7,8 @@ from trackr.components.activity_list import activity_list
 from trackr.components.badge import category_badge, priority_badge, status_badge
 from trackr.components.delete_issue_dialog import delete_issue_dialog
 from trackr.components.edit_issue_dialog import edit_issue_dialog
+from trackr.components.loading import loading_indicator
+from trackr.constants import STATUSES
 from trackr.state import AppState
 from trackr.template import template
 
@@ -51,14 +53,38 @@ def _found_content() -> rx.Component:
             AppState.detail_title,
             size="6",
             weight="medium",
+            class_name="break-words",
             style={"color": styles.TEXT_PRIMARY},
         ),
-        rx.hstack(
-            priority_badge(AppState.detail_priority),
-            status_badge(AppState.detail_status),
-            category_badge(AppState.detail_category),
-            spacing="2",
+        rx.flex(
+            rx.hstack(
+                priority_badge(AppState.detail_priority),
+                status_badge(AppState.detail_status),
+                category_badge(AppState.detail_category),
+                spacing="2",
+                wrap="wrap",
+            ),
+            rx.hstack(
+                rx.cond(
+                    AppState.is_updating_status,
+                    rx.spinner(size="1"),
+                ),
+                rx.select(
+                    list(STATUSES),
+                    value=AppState.detail_status,
+                    on_change=AppState.update_issue_status,
+                    disabled=AppState.is_updating_status,
+                    position="popper",
+                    size="2",
+                ),
+                spacing="2",
+                align="center",
+            ),
+            justify="between",
+            align="center",
             wrap="wrap",
+            gap="3",
+            width="100%",
         ),
         rx.box(
             rx.text(
@@ -140,6 +166,7 @@ def _found_content() -> rx.Component:
         spacing="5",
         width="100%",
         align="start",
+        class_name="min-w-0",
     )
 
 
@@ -161,7 +188,8 @@ def _missing_content() -> rx.Component:
             "Back to Issues",
             href="/issues",
             class_name="mt-6 inline-block",
-            style={"color": styles.TEXT_PRIMARY},
+            underline="none",
+            style=styles.LINK,
         ),
         class_name="rounded-md border p-8",
         style={
@@ -180,7 +208,7 @@ def issue_detail() -> rx.Component:
         delete_issue_dialog(),
         rx.cond(
             AppState.detail_loading,
-            rx.box(),
+            loading_indicator(),
             rx.cond(
                 AppState.detail_issue_found,
                 _found_content(),

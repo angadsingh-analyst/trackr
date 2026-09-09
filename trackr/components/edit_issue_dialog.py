@@ -48,7 +48,7 @@ def edit_issue_dialog() -> rx.Component:
                     ),
                 ),
                 rx.vstack(
-                    _label("Title"),
+                    _label("Title *"),
                     rx.input(
                         value=AppState.edit_title,
                         on_change=AppState.set_edit_title,
@@ -132,11 +132,18 @@ def edit_issue_dialog() -> rx.Component:
                         variant="outline",
                         color_scheme="gray",
                         on_click=AppState.close_edit_issue,
+                        disabled=AppState.is_saving_issue,
+                        style=styles.SECONDARY_BUTTON,
                     ),
                     rx.button(
-                        "Save Changes",
+                        rx.cond(
+                            AppState.is_saving_issue,
+                            "Saving...",
+                            "Save Changes",
+                        ),
                         type="button",
                         variant="solid",
+                        disabled=AppState.is_saving_issue,
                         style=styles.PRIMARY_BUTTON,
                         on_click=AppState.save_issue,
                     ),

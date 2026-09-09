@@ -26,11 +26,29 @@ def issue_filters() -> rx.Component:
     """Search, filter, sort, result count, and clear controls."""
     return rx.box(
         rx.flex(
-            rx.input(
-                value=AppState.search_query,
-                on_change=AppState.set_search_query,
-                placeholder="Search issues...",
-                size="2",
+            rx.box(
+                rx.debounce_input(
+                    rx.input(
+                        value=AppState.search_query,
+                        on_change=AppState.set_search_query,
+                        placeholder="Search issues...",
+                        size="2",
+                        width="100%",
+                    ),
+                    debounce_timeout=300,
+                    width="100%",
+                ),
+                rx.cond(
+                    AppState.search_query != "",
+                    rx.button(
+                        "Clear search",
+                        variant="ghost",
+                        size="1",
+                        on_click=AppState.clear_search_query,
+                        class_name="mt-1",
+                        style={"color": styles.TEXT_PRIMARY},
+                    ),
+                ),
                 style={"minWidth": "200px", "flex": "1"},
             ),
             _filter_select(
@@ -64,12 +82,15 @@ def issue_filters() -> rx.Component:
                 size="2",
                 style={"color": styles.TEXT_SECONDARY},
             ),
-            rx.button(
-                "Clear filters",
-                variant="ghost",
-                size="2",
-                on_click=AppState.clear_filters,
-                style={"color": styles.TEXT_PRIMARY},
+            rx.cond(
+                AppState.filters_active,
+                rx.button(
+                    "Clear filters",
+                    variant="ghost",
+                    size="2",
+                    on_click=AppState.clear_filters,
+                    style={"color": styles.TEXT_PRIMARY},
+                ),
             ),
             justify="between",
             align="center",

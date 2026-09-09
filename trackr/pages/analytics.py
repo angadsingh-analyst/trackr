@@ -9,6 +9,7 @@ from trackr.analytics import (
     OldestRow,
     ResolutionPriorityRow,
 )
+from trackr.components.loading import loading_indicator
 from trackr.components.stat_card import stat_card
 from trackr.state import AppState
 from trackr.template import template
@@ -184,6 +185,9 @@ def analytics() -> rx.Component:
             class_name="mt-2",
             style={"color": styles.TEXT_SECONDARY},
         ),
+        rx.cond(
+            AppState.analytics_loaded,
+            rx.vstack(
         rx.grid(
             stat_card("Total Issues", AppState.analytics_total_issues),
             stat_card("Open", AppState.analytics_open_issues),
@@ -393,6 +397,12 @@ def analytics() -> rx.Component:
             columns=rx.breakpoints(initial="1", lg="2"),
             spacing="4",
             width="100%",
+        ),
+                spacing="6",
+                width="100%",
+                align="stretch",
+            ),
+            loading_indicator(),
         ),
         spacing="6",
         width="100%",

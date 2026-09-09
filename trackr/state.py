@@ -82,7 +82,7 @@ class IssueFormData(TypedDict):
 
 
 def _format_date(value: datetime | None) -> str:
-    return value.strftime("%Y-%m-%d") if value else ""
+    return value.strftime("%-d %b %Y") if value else ""
 
 
 def _format_datetime(value: datetime | None) -> str:
@@ -105,14 +105,17 @@ def _to_issue_row(issue: Issue) -> IssueRow:
     }
 
 
-def _summarize(rows: list[Issue]) -> tuple[int, int, int, str]:
-    """Derive dashboard stats in Python so SQL aggregates can replace this later."""
-    total = len(rows)
-    open_count = sum(1 for issue in rows if issue.status == "Open")
-    critical_count = sum(1 for issue in rows if issue.priority == "Critical")
-    resolved_count = sum(1 for issue in rows if issue.status == "Resolved")
-    rate = f"{round((resolved_count / total) * 100)}%" if total else "0%"
-    return open_count, critical_count, resolved_count, rate
+def apply_status_transition(
+    issue: Issue,
+    previous_status: str,
+    new_status: str,
+    now: datetime,
+) -> None:
+    """Update resolved_at for a status change. Does not set issue.status."""
+    if previous_status != "Resolved" and new_status == "Resolved":
+        issue.resolved_at = now
+    elif previous_status == "Resolved" and new_status != "Resolved":
+        issue.resolved_at = None
 
 
 def _choice_or_default(
@@ -240,6 +243,14 @@ class AppState(rx.State):
     category_filter: str = FILTER_ALL
     sort_option: str = DEFAULT_SORT
     has_issues: bool = False
+    issues_loaded: bool = False
+    dashboard_loaded: bool = False
+    analytics_loaded: bool = False
+    is_creating_issue: bool = False
+    is_saving_issue: bool = False
+    is_deleting_issue: bool = False
+    is_updating_status: bool = False
+    create_form_key: int = 0
     analytics_total_issues: int = 0
     analytics_open_issues: int = 0
     analytics_in_progress_issues: int = 0
@@ -290,6 +301,16 @@ class AppState(rx.State):
     def issue_count_label(self) -> str:
         count = len(self.issues)
         return "1 issue" if count == 1 else f"{count} issues"
+
+    @rx.var
+    def filters_active(self) -> bool:
+        return (
+            self.search_query != ""
+            or self.status_filter != FILTER_ALL
+            or self.priority_filter != FILTER_ALL
+            or self.category_filter != FILTER_ALL
+            or self.sort_option != DEFAULT_SORT
+        )
 
     @rx.var
     def analytics_resolution_rate_label(self) -> str:
@@ -373,6 +394,7 @@ class AppState(rx.State):
         self.dashboard_recent_activity = activity
         self.dashboard_created_vs_resolved = trend
         self.has_issues = total > 0
+        self.dashboard_loaded = True
 
     def load_issues(self):
         """Load filtered and sorted issues for the Issues table."""
@@ -389,6 +411,7 @@ class AppState(rx.State):
 
         self.has_issues = existing_id is not None
         self.issues = [_to_issue_row(issue) for issue in records]
+        self.issues_loaded = True
 
     def _on_issue_detail_page(self) -> bool:
         return self.router.route_id == ISSUE_DETAIL_ROUTE
@@ -410,15 +433,18 @@ class AppState(rx.State):
 
     def load_issue_detail(self):
         """Load one issue from the database using the dynamic route id."""
-        self.detail_loading = True
-        self.detail_issue_found = False
+        self._load_issue_detail(show_loading=True)
+
+    def _load_issue_detail(self, show_loading: bool = True):
+        """Load detail state. Initial page load may show a spinner; refreshes do not."""
+        if show_loading:
+            self.detail_loading = True
+            self.detail_issue_found = False
         raw = str(self.issue_id or "")
         try:
             issue_pk = int(raw)
         except (TypeError, ValueError):
             self._clear_issue_detail()
-            self.detail_issue_found = False
-            self.detail_loading = False
             return
 
         with rx.session() as session:
@@ -451,6 +477,11 @@ class AppState(rx.State):
             ]
             self.detail_issue_found = True
             self.detail_loading = False
+
+    def _reload_detail_quietly(self):
+        """Refresh the open detail page without a full-page loading spinner."""
+        if self._on_issue_detail_page():
+            self._load_issue_detail(show_loading=False)
 
     def load_analytics_data(self):
         """Load unfiltered analytics for the full Issue table."""
@@ -495,9 +526,14 @@ class AppState(rx.State):
         self.resolution_by_priority = by_priority
         self.most_active_issues = active_issues
         self.assignee_workload = workload
+        self.analytics_loaded = True
 
     def set_search_query(self, value: str):
         self.search_query = value
+        self.load_issues()
+
+    def clear_search_query(self):
+        self.search_query = ""
         self.load_issues()
 
     def set_status_filter(self, value: str):
@@ -525,10 +561,16 @@ class AppState(rx.State):
         self.sort_option = DEFAULT_SORT
         self.load_issues()
 
-    def open_create_issue(self):
-        """Open the create-issue dialog."""
+    def _open_create_dialog(self):
+        """Open a fresh create dialog, remounting the form only on this open."""
+        if not self.show_create_issue:
+            self.create_form_key += 1
         self.form_error = ""
         self.show_create_issue = True
+
+    def open_create_issue(self):
+        """Open the create-issue dialog."""
+        self._open_create_dialog()
 
     def close_create_issue(self):
         """Close the create-issue dialog."""
@@ -537,50 +579,58 @@ class AppState(rx.State):
 
     def set_create_issue_open(self, is_open: bool):
         """Keep dialog state in sync with Escape and outside clicks."""
-        self.show_create_issue = is_open
-        if not is_open:
-            self.form_error = ""
+        if is_open:
+            self._open_create_dialog()
+            return
+        self.show_create_issue = False
+        self.form_error = ""
 
     def create_issue(self, form_data: IssueFormData):
         """Validate form data, insert a new Issue, and reload the list."""
+        if self.is_creating_issue:
+            return
         error, cleaned = _validate_issue_form(form_data)
         if error or cleaned is None:
-            self.form_error = error or "Could not create the issue. Please try again."
+            self.form_error = error or "Unable to create issue."
             return
 
-        new_issue = Issue(
-            title=cleaned["title"],
-            description=cleaned["description"],
-            status=cleaned["status"],
-            priority=cleaned["priority"],
-            category=cleaned["category"],
-            assignee=cleaned["assignee"],
-            resolved_at=utc_now() if cleaned["status"] == "Resolved" else None,
-        )
+        self.is_creating_issue = True
+        yield
+        try:
+            new_issue = Issue(
+                title=cleaned["title"],
+                description=cleaned["description"],
+                status=cleaned["status"],
+                priority=cleaned["priority"],
+                category=cleaned["category"],
+                assignee=cleaned["assignee"],
+                resolved_at=utc_now() if cleaned["status"] == "Resolved" else None,
+            )
 
-        with rx.session() as session:
-            try:
-                session.add(new_issue)
-                session.flush()
-                session.add(
-                    IssueActivity(
-                        issue_id=new_issue.id,
-                        event_type=ACTIVITY_CREATED,
-                        created_at=new_issue.created_at,
+            with rx.session() as session:
+                try:
+                    session.add(new_issue)
+                    session.flush()
+                    session.add(
+                        IssueActivity(
+                            issue_id=new_issue.id,
+                            event_type=ACTIVITY_CREATED,
+                            created_at=new_issue.created_at,
+                        )
                     )
-                )
-                session.commit()
-                session.refresh(new_issue)
-            except Exception:
-                session.rollback()
-                logger.exception("Failed to create issue")
-                self.form_error = "Could not create the issue. Please try again."
-                return
+                    session.commit()
+                    session.refresh(new_issue)
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to create issue")
+                    return rx.toast.error("Unable to create issue.")
 
-        self.form_error = ""
-        self.show_create_issue = False
-        self.load_issues()
-        return rx.toast.success("Issue created successfully.")
+            self.form_error = ""
+            self.show_create_issue = False
+            self.load_issues()
+            return rx.toast.success("Issue created.")
+        finally:
+            self.is_creating_issue = False
 
     def open_edit_issue(self, issue_id: int | None):
         """Load an issue from the database into the edit dialog."""
@@ -633,6 +683,8 @@ class AppState(rx.State):
 
     def save_issue(self):
         """Validate edit fields, update the Issue row, and reload the list."""
+        if self.is_saving_issue:
+            return
         form_data: IssueFormData = {
             "title": self.edit_title,
             "description": self.edit_description,
@@ -643,84 +695,83 @@ class AppState(rx.State):
         }
         error, cleaned = _validate_issue_form(form_data)
         if error or cleaned is None:
-            self.edit_form_error = error or "Could not update the issue. Please try again."
+            self.edit_form_error = error or "Unable to save changes."
             return
 
         if self.edit_issue_id is None:
             self.show_edit_issue = False
             return rx.toast.error("That issue no longer exists.")
 
-        with rx.session() as session:
-            try:
-                missing = False
-                unchanged = False
-                issue = session.get(Issue, self.edit_issue_id)
-                if issue is None:
-                    missing = True
-                else:
-                    changes = changed_fields(issue, cleaned)
-                    if not changes:
-                        unchanged = True
+        self.is_saving_issue = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    missing = False
+                    unchanged = False
+                    issue = session.get(Issue, self.edit_issue_id)
+                    if issue is None:
+                        missing = True
                     else:
-                        now = utc_now()
-                        previous_status = issue.status
-                        new_status = cleaned["status"]
-                        issue.title = cleaned["title"]
-                        issue.description = cleaned["description"]
-                        issue.status = new_status
-                        issue.priority = cleaned["priority"]
-                        issue.category = cleaned["category"]
-                        issue.assignee = cleaned["assignee"]
-                        if previous_status != "Resolved" and new_status == "Resolved":
-                            issue.resolved_at = now
-                        elif previous_status == "Resolved" and new_status != "Resolved":
-                            issue.resolved_at = None
-                        issue.updated_at = now
-                        session.add(issue)
-                        for change in changes:
-                            session.add(
-                                IssueActivity(
-                                    issue_id=issue.id,
-                                    event_type=ACTIVITY_FIELD_CHANGED,
-                                    field_name=change["field_name"],
-                                    old_value=change["old_value"],
-                                    new_value=change["new_value"],
-                                    created_at=now,
-                                )
+                        changes = changed_fields(issue, cleaned)
+                        if not changes:
+                            unchanged = True
+                        else:
+                            now = utc_now()
+                            previous_status = issue.status
+                            new_status = cleaned["status"]
+                            issue.title = cleaned["title"]
+                            issue.description = cleaned["description"]
+                            apply_status_transition(
+                                issue, previous_status, new_status, now
                             )
-                        session.commit()
-                        session.refresh(issue)
-                        missing = False
-            except Exception:
-                session.rollback()
-                logger.exception("Failed to update issue")
-                self.edit_form_error = "Could not update the issue. Please try again."
-                return
+                            issue.status = new_status
+                            issue.priority = cleaned["priority"]
+                            issue.category = cleaned["category"]
+                            issue.assignee = cleaned["assignee"]
+                            issue.updated_at = now
+                            session.add(issue)
+                            for change in changes:
+                                session.add(
+                                    IssueActivity(
+                                        issue_id=issue.id,
+                                        event_type=ACTIVITY_FIELD_CHANGED,
+                                        field_name=change["field_name"],
+                                        old_value=change["old_value"],
+                                        new_value=change["new_value"],
+                                        created_at=now,
+                                    )
+                                )
+                            session.commit()
+                            session.refresh(issue)
+                            missing = False
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to update issue")
+                    return rx.toast.error("Unable to save changes.")
 
-        if missing:
+            if missing:
+                self.edit_form_error = ""
+                self.show_edit_issue = False
+                self.load_issues()
+                self._reload_detail_quietly()
+                return rx.toast.error("That issue no longer exists.")
+
+            edited_id = self.edit_issue_id
             self.edit_form_error = ""
             self.show_edit_issue = False
-            self.load_issues()
-            if (
-                self._on_issue_detail_page()
-                and self.detail_issue_id is not None
-                and self.detail_issue_id == self.edit_issue_id
-            ):
-                self.load_issue_detail()
-            return rx.toast.error("That issue no longer exists.")
-
-        edited_id = self.edit_issue_id
-        self.edit_form_error = ""
-        self.show_edit_issue = False
-        if not unchanged:
+            if unchanged:
+                return
             self.load_issues()
             if (
                 self._on_issue_detail_page()
                 and self.detail_issue_id is not None
                 and self.detail_issue_id == edited_id
             ):
-                self.load_issue_detail()
-        return rx.toast.success("Issue updated successfully.")
+                self._load_issue_detail(show_loading=False)
+            return rx.toast.success("Changes saved.")
+        finally:
+            self.is_saving_issue = False
 
     def open_delete_issue(self, issue_id: int | None, title: str):
         """Open the delete confirmation dialog for an issue."""
@@ -745,6 +796,8 @@ class AppState(rx.State):
 
     def delete_issue(self):
         """Delete the selected issue after confirmation."""
+        if self.is_deleting_issue:
+            return
         if self.delete_issue_id is None:
             self.show_delete_issue = False
             return rx.toast.error("That issue no longer exists.")
@@ -752,38 +805,106 @@ class AppState(rx.State):
         on_detail = self._on_issue_detail_page()
         deleted_id = self.delete_issue_id
 
-        with rx.session() as session:
-            try:
-                missing = False
-                issue = session.get(Issue, self.delete_issue_id)
-                if issue is None:
-                    missing = True
-                else:
-                    session.exec(
-                        delete(IssueActivity).where(
-                            IssueActivity.issue_id == issue.id
-                        )
-                    )
-                    session.delete(issue)
-                    session.commit()
+        self.is_deleting_issue = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
                     missing = False
-            except Exception:
-                session.rollback()
-                logger.exception("Failed to delete issue")
-                return rx.toast.error("Could not delete the issue. Please try again.")
+                    issue = session.get(Issue, self.delete_issue_id)
+                    if issue is None:
+                        missing = True
+                    else:
+                        session.exec(
+                            delete(IssueActivity).where(
+                                IssueActivity.issue_id == issue.id
+                            )
+                        )
+                        session.delete(issue)
+                        session.commit()
+                        missing = False
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to delete issue")
+                    return rx.toast.error("Unable to delete issue.")
 
-        self.show_delete_issue = False
-        self.delete_issue_id = None
-        self.delete_issue_title = ""
-        self.load_issues()
-        if missing:
+            self.show_delete_issue = False
+            self.delete_issue_id = None
+            self.delete_issue_title = ""
+            self.load_issues()
+            if missing:
+                if on_detail and self.detail_issue_id == deleted_id:
+                    self._load_issue_detail(show_loading=False)
+                return rx.toast.error("That issue no longer exists.")
             if on_detail and self.detail_issue_id == deleted_id:
-                self.load_issue_detail()
-            return rx.toast.error("That issue no longer exists.")
-        if on_detail and self.detail_issue_id == deleted_id:
-            self._clear_issue_detail()
-            return [
-                rx.toast.success("Issue deleted successfully."),
-                rx.redirect("/issues"),
-            ]
-        return rx.toast.success("Issue deleted successfully.")
+                self._clear_issue_detail()
+                return [
+                    rx.toast.success("Issue deleted."),
+                    rx.redirect("/issues"),
+                ]
+            return rx.toast.success("Issue deleted.")
+        finally:
+            self.is_deleting_issue = False
+
+    def update_issue_status(self, new_status: str):
+        """Change status from the detail page using the database as source of truth."""
+        if self.is_updating_status:
+            return
+        if new_status not in STATUSES:
+            return
+        issue_id = self.detail_issue_id
+        if issue_id is None:
+            return
+
+        self.is_updating_status = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    missing = False
+                    unchanged = False
+                    issue = session.get(Issue, issue_id)
+                    if issue is None:
+                        missing = True
+                    else:
+                        previous_status = issue.status
+                        if new_status == previous_status:
+                            self.detail_status = previous_status
+                            unchanged = True
+                        else:
+                            now = utc_now()
+                            apply_status_transition(
+                                issue, previous_status, new_status, now
+                            )
+                            issue.status = new_status
+                            issue.updated_at = now
+                            session.add(issue)
+                            session.add(
+                                IssueActivity(
+                                    issue_id=issue.id,
+                                    event_type=ACTIVITY_FIELD_CHANGED,
+                                    field_name="status",
+                                    old_value=previous_status,
+                                    new_value=new_status,
+                                    created_at=now,
+                                )
+                            )
+                            session.commit()
+                            missing = False
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to update status")
+                    self._load_issue_detail(show_loading=False)
+                    return rx.toast.error("Unable to update status.")
+
+            if missing:
+                self._load_issue_detail(show_loading=False)
+                self.load_issues()
+                return rx.toast.error("That issue no longer exists.")
+            if unchanged:
+                return
+            self.load_issues()
+            self._load_issue_detail(show_loading=False)
+            return rx.toast.success("Status updated.")
+        finally:
+            self.is_updating_status = False
