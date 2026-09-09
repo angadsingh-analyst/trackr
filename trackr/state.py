@@ -12,15 +12,26 @@ from sqlmodel import case, or_, select
 
 from trackr.activity import ActivityRow, changed_fields, to_activity_row
 from trackr.analytics import (
+    ActiveIssueRow,
     AssigneeRow,
     CountRow,
+    CreatedResolvedRow,
+    OldestRow,
+    ResolutionPriorityRow,
     TimeRow,
+    aging_and_oldest,
     assignee_workload,
-    average_resolution_hours,
     category_breakdown,
-    issues_over_time,
+    created_vs_resolved,
+    critical_unresolved,
+    most_active_issues as load_most_active_issues,
     priority_breakdown,
+    reopened_issue_count,
+    resolution_from_rows,
+    resolved_issue_rows,
+    status_change_count,
     status_summary,
+    unresolved_issue_rows,
 )
 from trackr.constants import (
     ACTIVITY_CREATED,
@@ -227,9 +238,19 @@ class AppState(rx.State):
     analytics_resolved_issues: int = 0
     analytics_resolution_rate: float = 0.0
     analytics_avg_resolution_hours: float | None = None
+    analytics_median_resolution_hours: float | None = None
+    analytics_critical_unresolved: int = 0
+    analytics_critical_unresolved_rate: float = 0.0
+    analytics_reopened_issues: int = 0
+    analytics_status_changes: int = 0
     priority_breakdown: list[CountRow] = []
     category_breakdown: list[CountRow] = []
     issues_over_time: list[TimeRow] = []
+    created_vs_resolved: list[CreatedResolvedRow] = []
+    issue_aging: list[CountRow] = []
+    oldest_unresolved: list[OldestRow] = []
+    resolution_by_priority: list[ResolutionPriorityRow] = []
+    most_active_issues: list[ActiveIssueRow] = []
     assignee_workload: list[AssigneeRow] = []
     detail_issue_id: int | None = None
     detail_title: str = ""
@@ -274,6 +295,28 @@ class AppState(rx.State):
         if hours < 48:
             return f"{hours:.1f} hours"
         return f"{hours / 24:.1f} days"
+
+    @rx.var
+    def analytics_median_resolution_label(self) -> str:
+        hours = self.analytics_median_resolution_hours
+        if hours is None:
+            return "—"
+        if hours < 48:
+            return f"{hours:.1f} hours"
+        return f"{hours / 24:.1f} days"
+
+    @rx.var
+    def analytics_critical_unresolved_rate_label(self) -> str:
+        return f"{self.analytics_critical_unresolved_rate:.1f}% of Critical"
+
+    @rx.var
+    def resolution_by_priority_chart(self) -> list[dict]:
+        """Chart rows with numeric hours only; missing groups stay off the chart."""
+        return [
+            {"label": row["label"], "hours": row["hours"]}
+            for row in self.resolution_by_priority
+            if row["hours"] is not None
+        ]
 
     def load_dashboard_data(self):
         """Load every issue for dashboard stats. Ignores /issues filters."""
@@ -370,6 +413,7 @@ class AppState(rx.State):
 
     def load_analytics_data(self):
         """Load unfiltered analytics for the full Issue table."""
+        now = utc_now()
         with rx.session() as session:
             (
                 total,
@@ -378,11 +422,18 @@ class AppState(rx.State):
                 resolved_count,
                 rate,
             ) = status_summary(session)
-            avg_hours = average_resolution_hours(session)
+            resolved_rows = resolved_issue_rows(session)
+            avg_hours, median_hours, by_priority = resolution_from_rows(resolved_rows)
+            unresolved_count, unresolved_rate = critical_unresolved(session)
+            unresolved_rows = unresolved_issue_rows(session)
+            aging, oldest = aging_and_oldest(unresolved_rows, now)
+            created_resolved = created_vs_resolved(session)
             priorities = priority_breakdown(session)
             categories = category_breakdown(session)
-            over_time = issues_over_time(session)
             workload = assignee_workload(session)
+            reopened = reopened_issue_count(session)
+            status_changes = status_change_count(session)
+            active_issues = load_most_active_issues(session)
 
         self.analytics_total_issues = total
         self.analytics_open_issues = open_count
@@ -390,9 +441,18 @@ class AppState(rx.State):
         self.analytics_resolved_issues = resolved_count
         self.analytics_resolution_rate = rate
         self.analytics_avg_resolution_hours = avg_hours
+        self.analytics_median_resolution_hours = median_hours
+        self.analytics_critical_unresolved = unresolved_count
+        self.analytics_critical_unresolved_rate = unresolved_rate
+        self.analytics_reopened_issues = reopened
+        self.analytics_status_changes = status_changes
         self.priority_breakdown = priorities
         self.category_breakdown = categories
-        self.issues_over_time = over_time
+        self.created_vs_resolved = created_resolved
+        self.issue_aging = aging
+        self.oldest_unresolved = oldest
+        self.resolution_by_priority = by_priority
+        self.most_active_issues = active_issues
         self.assignee_workload = workload
 
     def set_search_query(self, value: str):
