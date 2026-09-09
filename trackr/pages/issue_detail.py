@@ -1,0 +1,194 @@
+"""Dedicated page for a single issue."""
+
+import reflex as rx
+
+from trackr import styles
+from trackr.components.activity_list import activity_list
+from trackr.components.badge import category_badge, priority_badge, status_badge
+from trackr.components.delete_issue_dialog import delete_issue_dialog
+from trackr.components.edit_issue_dialog import edit_issue_dialog
+from trackr.state import AppState
+from trackr.template import template
+
+
+def _breadcrumb() -> rx.Component:
+    return rx.hstack(
+        rx.link(
+            "Issues",
+            href="/issues",
+            size="2",
+            underline="none",
+            style={"color": styles.TEXT_SECONDARY},
+        ),
+        rx.text("/", size="2", style={"color": styles.TEXT_MUTED}),
+        rx.text(
+            "#" + AppState.detail_issue_id.to_string(),
+            size="2",
+            style={"color": styles.TEXT_MUTED},
+        ),
+        spacing="2",
+        align="center",
+    )
+
+
+def _detail_row(label: str, value) -> rx.Component:
+    return rx.box(
+        rx.text(label, size="1", style={"color": styles.TEXT_MUTED}),
+        rx.text(
+            value,
+            size="2",
+            class_name="mt-1",
+            style={"color": styles.TEXT_PRIMARY},
+        ),
+        class_name="min-w-0",
+    )
+
+
+def _found_content() -> rx.Component:
+    return rx.vstack(
+        _breadcrumb(),
+        rx.heading(
+            AppState.detail_title,
+            size="6",
+            weight="medium",
+            style={"color": styles.TEXT_PRIMARY},
+        ),
+        rx.hstack(
+            priority_badge(AppState.detail_priority),
+            status_badge(AppState.detail_status),
+            category_badge(AppState.detail_category),
+            spacing="2",
+            wrap="wrap",
+        ),
+        rx.box(
+            rx.text(
+                "Description",
+                size="1",
+                weight="medium",
+                style={"color": styles.TEXT_MUTED},
+            ),
+            rx.cond(
+                AppState.detail_description != "",
+                rx.text(
+                    AppState.detail_description,
+                    size="2",
+                    class_name="mt-3 leading-relaxed",
+                    white_space="pre-wrap",
+                    style={"color": styles.TEXT_PRIMARY},
+                ),
+                rx.text(
+                    "No description provided.",
+                    size="2",
+                    class_name="mt-3",
+                    style={"color": styles.TEXT_MUTED},
+                ),
+            ),
+            class_name="mt-2 rounded-md border p-6",
+            style={
+                "backgroundColor": styles.BG_SURFACE,
+                "borderColor": styles.BORDER,
+            },
+            width="100%",
+        ),
+        rx.box(
+            rx.text(
+                "Details",
+                size="1",
+                weight="medium",
+                style={"color": styles.TEXT_MUTED},
+            ),
+            rx.grid(
+                _detail_row("Issue ID", "#" + AppState.detail_issue_id.to_string()),
+                _detail_row("Assignee", AppState.detail_assignee),
+                _detail_row("Created", AppState.detail_created_at),
+                _detail_row("Last Updated", AppState.detail_updated_at),
+                _detail_row("Resolved", AppState.detail_resolved_at),
+                columns=rx.breakpoints(initial="1", sm="2", lg="3"),
+                spacing="4",
+                width="100%",
+                class_name="mt-4",
+            ),
+            class_name="rounded-md border p-6",
+            style={
+                "backgroundColor": styles.BG_SURFACE,
+                "borderColor": styles.BORDER,
+            },
+            width="100%",
+        ),
+        rx.hstack(
+            rx.button(
+                "Edit Issue",
+                variant="outline",
+                size="2",
+                on_click=AppState.open_edit_issue(AppState.detail_issue_id),
+                style={
+                    "color": styles.TEXT_PRIMARY,
+                    "borderColor": styles.BORDER,
+                    "backgroundColor": styles.BG_SURFACE,
+                },
+            ),
+            rx.button(
+                "Delete Issue",
+                variant="ghost",
+                size="2",
+                on_click=AppState.open_delete_issue(
+                    AppState.detail_issue_id,
+                    AppState.detail_title,
+                ),
+                style={"color": styles.ACCENT_CRITICAL},
+            ),
+            spacing="3",
+            wrap="wrap",
+        ),
+        activity_list(),
+        spacing="5",
+        width="100%",
+        align="start",
+    )
+
+
+def _missing_content() -> rx.Component:
+    return rx.box(
+        rx.heading(
+            "Issue not found",
+            size="5",
+            weight="medium",
+            style={"color": styles.TEXT_PRIMARY},
+        ),
+        rx.text(
+            "The issue may have been deleted or the link may be invalid.",
+            size="2",
+            class_name="mt-3",
+            style={"color": styles.TEXT_SECONDARY},
+        ),
+        rx.link(
+            "Back to Issues",
+            href="/issues",
+            class_name="mt-6 inline-block",
+            style={"color": styles.TEXT_PRIMARY},
+        ),
+        class_name="rounded-md border p-8",
+        style={
+            "backgroundColor": styles.BG_SURFACE,
+            "borderColor": styles.BORDER,
+        },
+    )
+
+
+@rx.page(route="/issues/[issue_id]", title="Issue", on_load=AppState.load_issue_detail)
+@template
+def issue_detail() -> rx.Component:
+    """Show one issue loaded from the database by route id."""
+    return rx.box(
+        edit_issue_dialog(),
+        delete_issue_dialog(),
+        rx.cond(
+            AppState.detail_loading,
+            rx.box(),
+            rx.cond(
+                AppState.detail_issue_found,
+                _found_content(),
+                _missing_content(),
+            ),
+        ),
+    )

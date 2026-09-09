@@ -1,0 +1,96 @@
+# Trackr
+
+Issue tracking and analytics web application built with [Reflex](https://reflex.dev).
+
+## Requirements
+
+- Python 3.12+
+- [uv](https://docs.astral.sh/uv/)
+
+## Setup
+
+```bash
+uv sync
+```
+
+## Database
+
+Trackr supports:
+
+- **SQLite** for simple local development (`sqlite:///trackr.db`)
+- **PostgreSQL** when `DATABASE_URL` is set
+
+Copy `.env.example` to `.env` and fill in the hosted PostgreSQL URL. `.env` is gitignored. Do not commit credentials.
+
+Example (placeholder only):
+
+```text
+DATABASE_URL=postgresql+psycopg://USER:PASSWORD@HOST:PORT/DATABASE
+```
+
+Some hosts also require SSL, for example `?sslmode=require` on the URL.
+
+### SQLite (default)
+
+With no `DATABASE_URL` and without `--env-file .env`, Trackr uses the local SQLite file.
+
+```bash
+uv run reflex db migrate
+uv run python -m trackr.seed
+uv run reflex run
+```
+
+### PostgreSQL
+
+```bash
+uv run --env-file .env reflex db migrate
+uv run --env-file .env python -m trackr.migrate_sqlite_to_postgres
+uv run --env-file .env reflex run
+```
+
+The copy script reads `trackr.db` and writes into PostgreSQL. It refuses to run if the destination `issue` table already has rows. It preserves issue IDs and resets the PostgreSQL ID sequence.
+
+A backup of the SQLite file is kept as `trackr.db.backup`.
+
+After model changes, generate a revision, inspect `alembic/versions/`, then apply:
+
+```bash
+uv run reflex db makemigrations --message "describe the change"
+uv run --env-file .env reflex db migrate
+```
+
+## Run locally
+
+SQLite:
+
+```bash
+uv run reflex run
+```
+
+PostgreSQL:
+
+```bash
+uv run --env-file .env reflex run
+```
+
+Open [http://localhost:3000](http://localhost:3000) in your browser.
+
+## Project structure
+
+```text
+trackr/
+├── trackr/           # Application code
+│   ├── trackr.py     # App entry point (rx.App)
+│   ├── models.py     # SQLModel tables
+│   ├── state.py      # Shared state and database reads
+│   ├── seed.py       # One-time SQLite sample data
+│   ├── migrate_sqlite_to_postgres.py
+│   ├── template.py   # Shared page layout
+│   ├── pages/        # Route pages
+│   └── components/   # Reusable UI components
+├── alembic/          # Database migrations
+├── assets/           # Static assets
+├── rxconfig.py       # Reflex configuration
+├── .env.example      # DATABASE_URL placeholder
+└── pyproject.toml    # Python project and dependencies
+```

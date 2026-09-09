@@ -1,0 +1,17 @@
+[project]
+name = "trackr"
+version = "0.1.0"
+description = "Issue tracking and analytics web application"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "psycopg[binary]>=3.3.5",
+    "reflex[db]>=0.9.10.post2",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.11,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""

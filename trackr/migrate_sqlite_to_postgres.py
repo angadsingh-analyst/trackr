@@ -1,0 +1,112 @@
+"""One-time copy of Issue rows from local SQLite to PostgreSQL.
+
+Source is always trackr.db. Destination is DATABASE_URL.
+Does not run on application startup.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+from sqlalchemy import create_engine, func, text
+from sqlmodel import Session, select
+
+from trackr.models import Issue
+
+SQLITE_PATH = Path(__file__).resolve().parent.parent / "trackr.db"
+SQLITE_URL = f"sqlite:///{SQLITE_PATH}"
+
+
+def _require_postgres_url() -> str:
+    url = os.getenv("DATABASE_URL")
+    if not url:
+        print(
+            "DATABASE_URL is not set. Run with:\n"
+            "  uv run --env-file .env python -m trackr.migrate_sqlite_to_postgres",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
+    elif url.startswith("postgres://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgres://")
+    if not url.startswith("postgresql+psycopg://"):
+        print(
+            "DATABASE_URL must be a PostgreSQL URL using postgresql+psycopg://.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    return url
+
+
+def _copy_issue(issue: Issue) -> Issue:
+    return Issue(
+        id=issue.id,
+        title=issue.title,
+        description=issue.description,
+        status=issue.status,
+        priority=issue.priority,
+        category=issue.category,
+        assignee=issue.assignee,
+        created_at=issue.created_at,
+        updated_at=issue.updated_at,
+        resolved_at=issue.resolved_at,
+    )
+
+
+def migrate() -> None:
+    """Copy SQLite issues into an empty PostgreSQL issue table."""
+    if not SQLITE_PATH.exists():
+        print(f"SQLite database not found at {SQLITE_PATH}.", file=sys.stderr)
+        sys.exit(1)
+
+    postgres_url = _require_postgres_url()
+    sqlite_engine = create_engine(SQLITE_URL)
+    postgres_engine = create_engine(postgres_url)
+
+    try:
+        with Session(sqlite_engine) as sqlite_session:
+            source_issues = list(sqlite_session.exec(select(Issue)).all())
+
+        with Session(postgres_engine) as postgres_session:
+            existing = postgres_session.exec(select(func.count(Issue.id))).one() or 0
+            if int(existing) > 0:
+                print(
+                    "PostgreSQL issue table already contains records. "
+                    "Refusing to copy. Empty the destination table first "
+                    "if you intend to run this again.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
+            for issue in source_issues:
+                postgres_session.add(_copy_issue(issue))
+            postgres_session.commit()
+
+            max_id = postgres_session.exec(select(func.max(Issue.id))).one()
+            if max_id is not None:
+                postgres_session.execute(
+                    text(
+                        "SELECT setval(pg_get_serial_sequence('issue', 'id'), :max_id)"
+                    ),
+                    {"max_id": max_id},
+                )
+                postgres_session.commit()
+    except Exception:
+        print(
+            "Could not copy issues to PostgreSQL. Check DATABASE_URL, "
+            "that migrations have been applied, and that the database is reachable.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    finally:
+        sqlite_engine.dispose()
+        postgres_engine.dispose()
+
+    print(f"Copied {len(source_issues)} issue(s) from SQLite to PostgreSQL.")
+
+
+if __name__ == "__main__":
+    migrate()
