@@ -10,8 +10,26 @@ Issue tracking and analytics web application built with [Reflex](https://reflex.
 ## Setup
 
 ```bash
-uv sync
+uv sync --group dev
 ```
+
+Development:
+
+```bash
+uv run pytest -m "not postgres"
+uv run ruff check .
+uv run reflex compile
+```
+
+`GET /health` on the Reflex backend reports database reachability without exposing connection details.
+
+Optional Postgres search checks (never use the app `DATABASE_URL`):
+
+```bash
+uv run pytest -m postgres
+```
+
+Requires `TRACKR_TEST_DATABASE_URL` pointing at a dedicated test database.
 
 ## Database
 
