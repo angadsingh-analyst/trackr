@@ -363,3 +363,23 @@ TABLE_DELETE_BUTTON = {
         "borderColor": BORDER,
     },
 }
+
+BOARD_SCROLL = {
+    "overflowX": "auto",
+}
+
+BOARD_COLUMN = {
+    "minWidth": "16.5rem",
+    "flex": "1 1 16.5rem",
+}
+
+BOARD_CARD_STACK = {
+    "maxWidth": "28rem",
+    "width": "100%",
+}
+
+BOARD_CARD = {
+    **PANEL,
+    "borderWidth": "1px",
+    "borderStyle": "solid",
+}

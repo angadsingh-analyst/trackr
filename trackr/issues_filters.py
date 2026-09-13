@@ -16,8 +16,12 @@ from trackr.constants import (
     SAVED_VIEW_FILTERS,
 )
 
-PARAM_ORDER = ("q", "status", "priority", "category", "assignee", "sort")
+PARAM_ORDER = ("q", "status", "priority", "category", "assignee", "sort", "view")
 ISSUES_PATH = "/issues"
+VIEW_TABLE = "Table"
+VIEW_BOARD = "Board"
+VIEW_TO_SLUG = {VIEW_BOARD: "board"}
+SLUG_TO_VIEW = {slug: label for label, slug in VIEW_TO_SLUG.items()}
 
 STATUS_TO_SLUG = {
     "Open": "open",
@@ -43,7 +47,7 @@ SLUG_TO_SORT = {slug: label for label, slug in SORT_TO_SLUG.items()}
 
 @dataclass(frozen=True)
 class IssueFilters:
-    """The six Issues fields, stored as AppState/UI labels."""
+    """Issues filters plus Table/Board presentation. as_tuple is filters only."""
 
     search_query: str = ""
     status_filter: str = FILTER_ALL
@@ -51,6 +55,7 @@ class IssueFilters:
     category_filter: str = FILTER_ALL
     assignee_filter: str = FILTER_ALL
     sort_option: str = DEFAULT_SORT
+    view: str = VIEW_TABLE
 
     def as_tuple(self) -> tuple[str, str, str, str, str, str]:
         return (
@@ -97,6 +102,7 @@ def parse_issue_params(params: Mapping[str, object] | None) -> IssueFilters:
             mapping.get("assignee"), SLUG_TO_ASSIGNEE, FILTER_ALL
         ),
         sort_option=_label_from_slug(mapping.get("sort"), SLUG_TO_SORT, DEFAULT_SORT),
+        view=_label_from_slug(mapping.get("view"), SLUG_TO_VIEW, VIEW_TABLE),
     )
 
 
@@ -126,6 +132,9 @@ def issue_filters_query(filters: IssueFilters) -> str:
     sort_slug = SORT_TO_SLUG.get(filters.sort_option)
     if sort_slug:
         items.append(("sort", sort_slug))
+    view_slug = VIEW_TO_SLUG.get(filters.view)
+    if view_slug:
+        items.append(("view", view_slug))
     ordered = [item for key in PARAM_ORDER for item in items if item[0] == key]
     return urlencode(ordered)
 
@@ -147,11 +156,28 @@ def saved_view_name(filters: IssueFilters) -> str:
     return ""
 
 
-def filters_from_saved_view(name: str) -> IssueFilters | None:
+def filters_from_saved_view(
+    name: str, *, view: str = VIEW_TABLE
+) -> IssueFilters | None:
+    """Build filters from SAVED_VIEW_FILTERS, keeping an explicit view."""
     preset = SAVED_VIEW_FILTERS.get(name)
     if preset is None:
         return None
-    return IssueFilters(*preset)
+    search, status, priority, category, assignee, sort = preset
+    return IssueFilters(
+        search_query=search,
+        status_filter=status,
+        priority_filter=priority,
+        category_filter=category,
+        assignee_filter=assignee,
+        sort_option=sort,
+        view=view if view in (VIEW_TABLE, VIEW_BOARD) else VIEW_TABLE,
+    )
+
+
+def cleared_issue_filters(filters: IssueFilters) -> IssueFilters:
+    """Reset filter/sort fields and preserve presentation view."""
+    return DEFAULT_FILTERS.with_updates(view=filters.view)
 
 
 PULSE_UNRESOLVED_PATH = issues_path(IssueFilters(status_filter=FILTER_UNRESOLVED))

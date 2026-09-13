@@ -46,9 +46,11 @@ from trackr.constants import (
     FILTER_ALL,
     STATUSES,
 )
+from trackr.board import partition_issue_rows, visible_board_columns
 from trackr.issues_filters import (
-    DEFAULT_FILTERS,
+    VIEW_TABLE,
     IssueFilters,
+    cleared_issue_filters,
     filters_from_saved_view,
     issues_path,
     parse_issue_params,
@@ -186,6 +188,7 @@ class AppState(rx.State):
     category_filter: str = FILTER_ALL
     assignee_filter: str = FILTER_ALL
     sort_option: str = DEFAULT_SORT
+    view: str = VIEW_TABLE
     has_issues: bool = False
     issues_loaded: bool = False
     dashboard_loaded: bool = False
@@ -645,6 +648,36 @@ class AppState(rx.State):
         ]
         self.analytics_loaded = True
 
+    @rx.var
+    def board_open_issues(self) -> list[IssueRow]:
+        return self._board_rows_for("Open")
+
+    @rx.var
+    def board_in_progress_issues(self) -> list[IssueRow]:
+        return self._board_rows_for("In Progress")
+
+    @rx.var
+    def board_resolved_issues(self) -> list[IssueRow]:
+        return self._board_rows_for("Resolved")
+
+    @rx.var
+    def show_board_open(self) -> bool:
+        return "Open" in visible_board_columns(self.status_filter)
+
+    @rx.var
+    def show_board_in_progress(self) -> bool:
+        return "In Progress" in visible_board_columns(self.status_filter)
+
+    @rx.var
+    def show_board_resolved(self) -> bool:
+        return "Resolved" in visible_board_columns(self.status_filter)
+
+    def _board_rows_for(self, status: str) -> list[IssueRow]:
+        groups = partition_issue_rows(
+            self.issues, visible_board_columns(self.status_filter)
+        )
+        return list(groups.get(status, []))
+
     def _issue_filters(self) -> IssueFilters:
         return IssueFilters(
             search_query=self.search_query,
@@ -653,6 +686,7 @@ class AppState(rx.State):
             category_filter=self.category_filter,
             assignee_filter=self.assignee_filter,
             sort_option=self.sort_option,
+            view=self.view,
         )
 
     def _apply_filter_fields(self, filters: IssueFilters) -> None:
@@ -662,6 +696,7 @@ class AppState(rx.State):
         self.category_filter = filters.category_filter
         self.assignee_filter = filters.assignee_filter
         self.sort_option = filters.sort_option
+        self.view = filters.view
 
     def _router_issue_filters(self) -> IssueFilters:
         return parse_issue_params(dict(self.router.url.query_parameters))
@@ -729,9 +764,15 @@ class AppState(rx.State):
             replace=False,
         )
 
+    def set_issues_view(self, value: str):
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(view=value),
+            replace=False,
+        )
+
     def apply_saved_view(self, name: str):
-        """Navigate to a named preset. SAVED_VIEW_FILTERS is the only definition."""
-        preset = filters_from_saved_view(name)
+        """Navigate to a named preset while keeping Table or Board."""
+        preset = filters_from_saved_view(name, view=self.view)
         if preset is None:
             return
         return self._navigate_issue_filters(preset, replace=False)
@@ -761,8 +802,11 @@ class AppState(rx.State):
         )
 
     def clear_filters(self):
-        """Reset to defaults and navigate to /issues."""
-        return self._navigate_issue_filters(DEFAULT_FILTERS, replace=False)
+        """Reset filters and sort; keep Table or Board."""
+        return self._navigate_issue_filters(
+            cleared_issue_filters(self._issue_filters()),
+            replace=False,
+        )
 
     def _open_create_dialog(self):
         """Open a fresh create dialog, remounting the form only on this open."""
@@ -991,6 +1035,44 @@ class AppState(rx.State):
         finally:
             self.is_deleting_issue = False
 
+    def _persist_status_change(self, issue_id: int, new_status: str):
+        """Apply a status mutation. Does not reload UI or toast."""
+        with rx.session() as session:
+            try:
+                result = persist_update_issue_status(session, issue_id, new_status)
+                if result.status == "updated":
+                    session.commit()
+                return result
+            except Exception:
+                session.rollback()
+                logger.exception("Failed to update status")
+                return None
+
+    def move_issue_status(self, issue_id: int, new_status: str):
+        """Change status from the Board, then reload the filtered population."""
+        if self.is_updating_status:
+            return
+        if new_status not in STATUSES:
+            return
+
+        self.is_updating_status = True
+        yield
+        try:
+            result = self._persist_status_change(issue_id, new_status)
+            if result is None:
+                return rx.toast.error("Unable to update status.")
+            if result.status == "invalid":
+                return
+            if result.status == "missing":
+                self.load_issues()
+                return rx.toast.error("That issue no longer exists.")
+            if result.status == "unchanged":
+                return
+            self.load_issues()
+            return rx.toast.success("Status updated.")
+        finally:
+            self.is_updating_status = False
+
     def update_issue_status(self, new_status: str):
         """Change status from the detail page using the database as source of truth."""
         if self.is_updating_status:
@@ -1004,21 +1086,15 @@ class AppState(rx.State):
         self.is_updating_status = True
         yield
         try:
-            with rx.session() as session:
-                try:
-                    result = persist_update_issue_status(session, issue_id, new_status)
-                    if result.status == "invalid":
-                        return
-                    if result.status == "unchanged" and result.issue is not None:
-                        self.detail_status = result.issue.status
-                    if result.status == "updated":
-                        session.commit()
-                except Exception:
-                    session.rollback()
-                    logger.exception("Failed to update status")
-                    self._load_issue_detail(show_loading=False)
-                    return rx.toast.error("Unable to update status.")
-
+            result = self._persist_status_change(issue_id, new_status)
+            if result is None:
+                self._load_issue_detail(show_loading=False)
+                return rx.toast.error("Unable to update status.")
+            if result.status == "invalid":
+                return
+            if result.status == "unchanged" and result.issue is not None:
+                self.detail_status = result.issue.status
+                return
             if result.status == "missing":
                 self._load_issue_detail(show_loading=False)
                 self.load_issues()

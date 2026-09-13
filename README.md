@@ -1,6 +1,6 @@
 # Trackr
 
-Issue tracking and analytics web application built with [Reflex](https://reflex.dev).
+Issue tracking and analytics web application built with [Reflex](https://reflex.dev). Table and Board issue views.
 
 ## Requirements
 

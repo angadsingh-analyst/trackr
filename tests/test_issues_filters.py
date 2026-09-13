@@ -15,7 +15,10 @@ from trackr.issues_filters import (
     PARAM_ORDER,
     PULSE_CRITICAL_PATH,
     PULSE_UNRESOLVED_PATH,
+    VIEW_BOARD,
+    VIEW_TABLE,
     IssueFilters,
+    cleared_issue_filters,
     filters_from_saved_view,
     issue_filters_query,
     issues_path,
@@ -130,7 +133,6 @@ def test_invalid_and_unknown_values_are_defaults():
             "category": "whatever",
             "sort": "random",
             "assignee": "priya_shah",
-            "view": "board",
             "tag": "bug",
         }
     )
@@ -161,7 +163,7 @@ def test_defaults_omitted_and_parameter_order():
         )
     )
     keys = [key for key, _ in parse_qsl(urlsplit(path).query, keep_blank_values=True)]
-    assert keys == list(PARAM_ORDER)
+    assert keys == [key for key in PARAM_ORDER if key != "view"]
     assert "newest" not in path
     assert "all" not in path
     assert issues_path(IssueFilters(sort_option="Newest")) == "/issues"
@@ -220,6 +222,57 @@ def test_query_and_csv_match_manual_labels(seeded_session):
         ).all()
     )
     assert issues_csv(parsed_rows) == issues_csv(manual_rows)
+
+
+def test_view_board_urls_and_invalid_fallback():
+    assert issues_path(DEFAULT_FILTERS) == "/issues"
+    assert "view=" not in issues_path(IssueFilters(view=VIEW_TABLE))
+    assert issues_path(IssueFilters(view=VIEW_BOARD)) == "/issues?view=board"
+    assert parse_issue_params({"view": "board"}).view == VIEW_BOARD
+    assert parse_issue_params({"view": "table"}).view == VIEW_TABLE
+    assert parse_issue_params({"view": "banana"}).view == VIEW_TABLE
+    assert parse_issue_params({"view": ""}).view == VIEW_TABLE
+    board = IssueFilters(
+        status_filter=FILTER_UNRESOLVED,
+        priority_filter="Critical",
+        view=VIEW_BOARD,
+    )
+    path = issues_path(board)
+    assert path == "/issues?status=unresolved&priority=critical&view=board"
+    assert parse_issue_query(urlsplit(path).query) == board
+    keys = [key for key, _ in parse_qsl(urlsplit(path).query, keep_blank_values=True)]
+    assert keys == ["status", "priority", "view"]
+    assert keys[-1] == "view"
+    assert list(PARAM_ORDER)[-1] == "view"
+
+
+def test_saved_view_and_clear_preserve_board():
+    critical = filters_from_saved_view("Critical", view=VIEW_BOARD)
+    assert critical is not None
+    assert critical.as_tuple() == SAVED_VIEW_FILTERS["Critical"]
+    assert critical.view == VIEW_BOARD
+    assert (
+        issues_path(critical)
+        == "/issues?status=unresolved&priority=critical&view=board"
+    )
+    assert saved_view_name(critical) == "Critical"
+    table_critical = filters_from_saved_view("Critical")
+    assert table_critical is not None
+    assert saved_view_name(table_critical) == saved_view_name(critical)
+    resolved = filters_from_saved_view("Resolved", view=VIEW_BOARD)
+    assert resolved is not None
+    assert issues_path(resolved) == "/issues?status=resolved&view=board"
+    cleared = cleared_issue_filters(IssueFilters(view=VIEW_BOARD, search_query="cate"))
+    assert cleared.as_tuple() == DEFAULT_FILTERS.as_tuple()
+    assert cleared.view == VIEW_BOARD
+    assert issues_path(cleared) == "/issues?view=board"
+    assert issues_path(cleared_issue_filters(DEFAULT_FILTERS)) == "/issues"
+
+
+def test_board_view_does_not_change_csv_population(seeded_session):
+    table = IssueFilters(status_filter=FILTER_UNRESOLVED, priority_filter="Critical")
+    board = table.with_updates(view=VIEW_BOARD)
+    assert _ids(seeded_session, table) == _ids(seeded_session, board)
 
 
 def test_search_url_matches_manual_search(seeded_session):

@@ -7,8 +7,10 @@ from trackr.components.badge import priority_badge, status_badge
 from trackr.components.create_issue_dialog import create_issue_dialog
 from trackr.components.delete_issue_dialog import delete_issue_dialog
 from trackr.components.edit_issue_dialog import edit_issue_dialog
+from trackr.components.issue_board import issue_board
 from trackr.components.issue_filters import issue_filters
 from trackr.components.loading import loading_indicator
+from trackr.issues_filters import VIEW_BOARD, VIEW_TABLE
 from trackr.state import AppState, IssueRow
 from trackr.template import template
 
@@ -111,6 +113,46 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
     )
 
 
+def _view_chip(label: str) -> rx.Component:
+    is_active = AppState.view == label
+    return rx.button(
+        label,
+        size="1",
+        variant="outline",
+        on_click=AppState.set_issues_view(label),
+        custom_attrs={
+            "aria-pressed": rx.cond(is_active, "true", "false"),
+            "aria-label": f"{label} view",
+        },
+        style={
+            **styles.BUTTON_BASE,
+            "paddingInline": "0.75rem",
+            "paddingBlock": "0.25rem",
+            "fontWeight": rx.cond(is_active, "medium", "regular"),
+            "backgroundColor": rx.cond(is_active, styles.ACCENT_TINT, "transparent"),
+            "color": rx.cond(is_active, styles.ACCENT, styles.TEXT_SECONDARY),
+            "borderColor": rx.cond(is_active, styles.ACCENT, "transparent"),
+            "_hover": {
+                "backgroundColor": rx.cond(
+                    is_active, styles.ACCENT_TINT, styles.BG_SECONDARY
+                ),
+                "color": rx.cond(is_active, styles.ACCENT, styles.TEXT_PRIMARY),
+                "borderColor": rx.cond(is_active, styles.ACCENT, "transparent"),
+            },
+        },
+    )
+
+
+def _view_toggle() -> rx.Component:
+    return rx.flex(
+        _view_chip(VIEW_TABLE),
+        _view_chip(VIEW_BOARD),
+        custom_attrs={"role": "group", "aria-label": "Issues view"},
+        align="center",
+        gap="1",
+    )
+
+
 def _issues_table() -> rx.Component:
     return rx.box(
         rx.table.root(
@@ -150,7 +192,7 @@ def _issues_body() -> rx.Component:
         issue_filters(),
         rx.cond(
             AppState.issues.length() > 0,
-            _issues_table(),
+            rx.cond(AppState.view == VIEW_BOARD, issue_board(), _issues_table()),
             rx.cond(
                 AppState.has_issues,
                 rx.box(
@@ -217,6 +259,7 @@ def issues() -> rx.Component:
                 ),
             ),
             rx.flex(
+                _view_toggle(),
                 rx.button(
                     "Export CSV",
                     variant="outline",
