@@ -75,6 +75,25 @@ uv run --env-file .env reflex run
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
+## Demo dataset
+
+Trackr ships with a deterministic 28-issue portfolio dataset. It is never
+seeded automatically.
+
+Timestamps are offsets from an anchor date at 12:00 UTC. Omitting
+`--anchor-date` (or passing `today`) uses the current UTC date, so a later
+seed still looks current. Pass `--anchor-date YYYY-MM-DD` to recreate the
+same timestamps.
+
+```bash
+uv run python -m trackr.demo_seed
+uv run python -m trackr.demo_seed --apply --target sqlite
+uv run --env-file .env python -m trackr.demo_seed --apply --target postgres
+uv run --env-file .env python -m trackr.demo_seed --apply --target both --anchor-date 2026-09-14
+```
+
+`--apply` is required to write. Without it, the command only prints a summary.
+
 ## Project structure
 
 ```text
