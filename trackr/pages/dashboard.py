@@ -9,6 +9,7 @@ from trackr.analytics import OldestRow
 from trackr.components.badge import priority_badge, status_badge
 from trackr.components.loading import loading_indicator
 from trackr.components.stat_card import stat_card
+from trackr.issues_filters import PULSE_CRITICAL_PATH, PULSE_UNRESOLVED_PATH
 from trackr.state import AppState, IssueRow
 from trackr.template import template
 
@@ -118,16 +119,14 @@ def _trackr_pulse() -> rx.Component:
                     _pulse_metric(
                         AppState.dashboard_unresolved_count,
                         "unresolved",
-                        "/issues",
+                        PULSE_UNRESOLVED_PATH,
                         AppState.pulse_unresolved_aria,
-                        AppState.open_pulse_unresolved,
                     ),
                     _pulse_metric(
                         AppState.dashboard_critical_unresolved,
                         "critical",
-                        "/issues",
+                        PULSE_CRITICAL_PATH,
                         AppState.pulse_critical_aria,
-                        AppState.open_pulse_critical,
                     ),
                     _pulse_metric(
                         AppState.dashboard_oldest_unresolved_label,

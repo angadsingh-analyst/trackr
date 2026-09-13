@@ -93,6 +93,8 @@ uv run --env-file .env reflex run
 
 Open [http://localhost:3000](http://localhost:3000) in your browser.
 
+Issues filter/search views are shareable and bookmarkable via the URL.
+
 ## Demo dataset
 
 Trackr ships with a deterministic 28-issue portfolio dataset. It is never

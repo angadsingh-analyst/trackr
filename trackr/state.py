@@ -44,9 +44,15 @@ from trackr.constants import (
     DEFAULT_SORT,
     DEFAULT_STATUS,
     FILTER_ALL,
-    FILTER_UNRESOLVED,
-    SAVED_VIEW_FILTERS,
     STATUSES,
+)
+from trackr.issues_filters import (
+    DEFAULT_FILTERS,
+    IssueFilters,
+    filters_from_saved_view,
+    issues_path,
+    parse_issue_params,
+    saved_view_name,
 )
 from trackr.issue_csv import issues_csv
 from trackr.issue_search import description_match_parts, split_match
@@ -254,18 +260,7 @@ class AppState(rx.State):
 
     @rx.var
     def active_saved_view(self) -> str:
-        current = (
-            self.search_query,
-            self.status_filter,
-            self.priority_filter,
-            self.category_filter,
-            self.assignee_filter,
-            self.sort_option,
-        )
-        for name, expected in SAVED_VIEW_FILTERS.items():
-            if current == expected:
-                return name
-        return ""
+        return saved_view_name(self._issue_filters())
 
     @rx.var
     def analytics_resolution_rate_label(self) -> str:
@@ -650,82 +645,96 @@ class AppState(rx.State):
         ]
         self.analytics_loaded = True
 
-    def set_search_query(self, value: str):
-        self.search_query = value
+    def _issue_filters(self) -> IssueFilters:
+        return IssueFilters(
+            search_query=self.search_query,
+            status_filter=self.status_filter,
+            priority_filter=self.priority_filter,
+            category_filter=self.category_filter,
+            assignee_filter=self.assignee_filter,
+            sort_option=self.sort_option,
+        )
+
+    def _apply_filter_fields(self, filters: IssueFilters) -> None:
+        self.search_query = filters.search_query
+        self.status_filter = filters.status_filter
+        self.priority_filter = filters.priority_filter
+        self.category_filter = filters.category_filter
+        self.assignee_filter = filters.assignee_filter
+        self.sort_option = filters.sort_option
+
+    def _router_issue_filters(self) -> IssueFilters:
+        return parse_issue_params(dict(self.router.url.query_parameters))
+
+    def _navigate_issue_filters(self, filters: IssueFilters, *, replace: bool):
+        """Keep controlled inputs in sync; load only when the URL already matches.
+
+        Local fields are written so selects/search do not snap back while
+        react-router navigates. The Issues query runs once: here if the URL is
+        already canonical, otherwise in sync_issues_from_url after redirect.
+        """
+        self._apply_filter_fields(filters)
+        if (
+            self.router.url.path == "/issues"
+            and self._router_issue_filters() == filters
+        ):
+            self.load_issues()
+            return
+        return rx.redirect(issues_path(filters), replace=replace)
+
+    def sync_issues_from_url(self):
+        """Hydrate Issues filters from the URL. Does not redirect."""
+        self._apply_filter_fields(self._router_issue_filters())
         self.load_issues()
+
+    def set_search_query(self, value: str):
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(search_query=value.strip()),
+            replace=True,
+        )
 
     def clear_search_query(self):
-        self.search_query = ""
-        self.load_issues()
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(search_query=""),
+            replace=True,
+        )
 
     def set_status_filter(self, value: str):
-        self.status_filter = value
-        self.load_issues()
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(status_filter=value),
+            replace=False,
+        )
 
     def set_priority_filter(self, value: str):
-        self.priority_filter = value
-        self.load_issues()
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(priority_filter=value),
+            replace=False,
+        )
 
     def set_category_filter(self, value: str):
-        self.category_filter = value
-        self.load_issues()
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(category_filter=value),
+            replace=False,
+        )
 
     def set_assignee_filter(self, value: str):
-        self.assignee_filter = value
-        self.load_issues()
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(assignee_filter=value),
+            replace=False,
+        )
 
     def set_sort_option(self, value: str):
-        self.sort_option = value
-        self.load_issues()
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(sort_option=value),
+            replace=False,
+        )
 
     def apply_saved_view(self, name: str):
-        """Apply a named preset to the existing filter fields."""
-        preset = SAVED_VIEW_FILTERS.get(name)
+        """Navigate to a named preset. SAVED_VIEW_FILTERS is the only definition."""
+        preset = filters_from_saved_view(name)
         if preset is None:
             return
-        (
-            self.search_query,
-            self.status_filter,
-            self.priority_filter,
-            self.category_filter,
-            self.assignee_filter,
-            self.sort_option,
-        ) = preset
-        self.load_issues()
-
-    def _apply_issue_filters(
-        self,
-        search_query: str,
-        status_filter: str,
-        priority_filter: str,
-        category_filter: str,
-        assignee_filter: str,
-        sort_option: str,
-    ):
-        self.search_query = search_query
-        self.status_filter = status_filter
-        self.priority_filter = priority_filter
-        self.category_filter = category_filter
-        self.assignee_filter = assignee_filter
-        self.sort_option = sort_option
-        self.load_issues()
-
-    def open_pulse_unresolved(self):
-        """Open Issues with the existing Unresolved filter and Newest sort."""
-        self._apply_issue_filters(
-            "",
-            FILTER_UNRESOLVED,
-            FILTER_ALL,
-            FILTER_ALL,
-            FILTER_ALL,
-            DEFAULT_SORT,
-        )
-        return rx.redirect("/issues")
-
-    def open_pulse_critical(self):
-        """Open Issues with the existing Critical saved-view filters."""
-        self.apply_saved_view("Critical")
-        return rx.redirect("/issues")
+        return self._navigate_issue_filters(preset, replace=False)
 
     def export_issues_csv(self):
         """Download the current filtered Issue rows as CSV."""
@@ -752,14 +761,8 @@ class AppState(rx.State):
         )
 
     def clear_filters(self):
-        """Reset search, filters, and sort, then reload the full list."""
-        self.search_query = ""
-        self.status_filter = FILTER_ALL
-        self.priority_filter = FILTER_ALL
-        self.category_filter = FILTER_ALL
-        self.assignee_filter = FILTER_ALL
-        self.sort_option = DEFAULT_SORT
-        self.load_issues()
+        """Reset to defaults and navigate to /issues."""
+        return self._navigate_issue_filters(DEFAULT_FILTERS, replace=False)
 
     def _open_create_dialog(self):
         """Open a fresh create dialog, remounting the form only on this open."""

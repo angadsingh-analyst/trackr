@@ -196,7 +196,7 @@ def _issues_body() -> rx.Component:
     )
 
 
-@rx.page(route="/issues", title="Issues", on_load=AppState.load_issues)
+@rx.page(route="/issues", title="Issues", on_load=AppState.sync_issues_from_url)
 @template
 def issues() -> rx.Component:
     """Issue list with a create-issue dialog."""
