@@ -24,9 +24,12 @@ from trackr.analytics import (
     category_breakdown,
     created_vs_resolved,
     critical_unresolved,
+    issue_insight_text,
     most_active_issues as load_most_active_issues,
     needs_attention as load_needs_attention,
+    oldest_unresolved_age_days,
     priority_breakdown,
+    pulse_text,
     recent_activity_feed,
     reopened_issue_count,
     resolution_from_rows,
@@ -34,6 +37,7 @@ from trackr.analytics import (
     status_change_count,
     status_summary,
     unresolved_issue_rows,
+    unresolved_priority_counts,
 )
 from trackr.constants import (
     ACTIVITY_CREATED,
@@ -44,10 +48,20 @@ from trackr.constants import (
     DEFAULT_SORT,
     DEFAULT_STATUS,
     FILTER_ALL,
+    FILTER_UNASSIGNED,
+    FILTER_UNRESOLVED,
     PRIORITIES,
     PRIORITY_SORT_ORDER,
+    SAVED_VIEW_FILTERS,
     STATUSES,
     TITLE_MAX_LENGTH,
+)
+from trackr.issue_csv import issues_csv
+from trackr.issue_search import (
+    description_match_parts,
+    search_match_clause,
+    search_relevance_clause,
+    split_match,
 )
 from trackr.models import Issue, IssueActivity, utc_now
 
@@ -68,6 +82,13 @@ class IssueRow(TypedDict):
     assignee: str
     created_at: str
     updated_at: str
+    match_excerpt: str
+    title_prefix: str
+    title_hit: str
+    title_suffix: str
+    excerpt_prefix: str
+    excerpt_hit: str
+    excerpt_suffix: str
 
 
 class IssueFormData(TypedDict):
@@ -92,7 +113,17 @@ def _format_datetime(value: datetime | None) -> str:
     return value.strftime("%-d %b %Y, %-I:%M %p")
 
 
-def _to_issue_row(issue: Issue) -> IssueRow:
+def _to_issue_row(issue: Issue, search_query: str = "") -> IssueRow:
+    query = search_query.strip()
+    title_prefix, title_hit, title_suffix = issue.title, "", ""
+    match_excerpt = ""
+    excerpt_prefix, excerpt_hit, excerpt_suffix = "", "", ""
+    if query:
+        title_prefix, title_hit, title_suffix = split_match(issue.title, query)
+        if not title_hit:
+            match_excerpt, excerpt_prefix, excerpt_hit, excerpt_suffix = (
+                description_match_parts(issue.description, query)
+            )
     return {
         "id": issue.id or 0,
         "title": issue.title,
@@ -102,6 +133,13 @@ def _to_issue_row(issue: Issue) -> IssueRow:
         "assignee": issue.assignee or "Unassigned",
         "created_at": _format_date(issue.created_at),
         "updated_at": _format_date(issue.updated_at),
+        "match_excerpt": match_excerpt,
+        "title_prefix": title_prefix,
+        "title_hit": title_hit,
+        "title_suffix": title_suffix,
+        "excerpt_prefix": excerpt_prefix,
+        "excerpt_hit": excerpt_hit,
+        "excerpt_suffix": excerpt_suffix,
     }
 
 
@@ -175,28 +213,34 @@ def _filtered_issue_statement(
     status_filter: str,
     priority_filter: str,
     category_filter: str,
+    assignee_filter: str,
     sort_option: str,
 ):
     """Build a parameterized Issue query from the current filter state."""
     statement = select(Issue)
     query = search_query.strip()
     if query:
-        pattern = f"%{query}%"
-        statement = statement.where(
-            or_(Issue.title.ilike(pattern), Issue.description.ilike(pattern))
-        )
-    if status_filter != FILTER_ALL:
+        match = search_match_clause(Issue.title, Issue.description, query)
+        if match is not None:
+            statement = statement.where(match)
+    if status_filter == FILTER_UNRESOLVED:
+        statement = statement.where(Issue.status != "Resolved")
+    elif status_filter != FILTER_ALL:
         statement = statement.where(Issue.status == status_filter)
     if priority_filter != FILTER_ALL:
         statement = statement.where(Issue.priority == priority_filter)
     if category_filter != FILTER_ALL:
         statement = statement.where(Issue.category == category_filter)
+    if assignee_filter == FILTER_UNASSIGNED:
+        statement = statement.where(
+            or_(Issue.assignee.is_(None), Issue.assignee == "")
+        )
 
     if sort_option == "Oldest":
-        return statement.order_by(Issue.created_at.asc())
-    if sort_option == "Recently Updated":
-        return statement.order_by(Issue.updated_at.desc())
-    if sort_option == "Priority":
+        sort_columns = (Issue.created_at.asc(),)
+    elif sort_option == "Recently Updated":
+        sort_columns = (Issue.updated_at.desc(),)
+    elif sort_option == "Priority":
         priority_rank = case(
             *[
                 (Issue.priority == name, index)
@@ -204,8 +248,16 @@ def _filtered_issue_statement(
             ],
             else_=len(PRIORITY_SORT_ORDER),
         )
-        return statement.order_by(priority_rank, Issue.created_at.desc())
-    return statement.order_by(Issue.created_at.desc())
+        sort_columns = (priority_rank, Issue.created_at.desc())
+    else:
+        sort_columns = (Issue.created_at.desc(),)
+
+    if query:
+        return statement.order_by(
+            search_relevance_clause(Issue.title, query),
+            *sort_columns,
+        )
+    return statement.order_by(*sort_columns)
 
 
 class AppState(rx.State):
@@ -219,10 +271,17 @@ class AppState(rx.State):
     resolution_rate: str = "0%"
     dashboard_critical_unresolved: int = 0
     dashboard_in_progress: int = 0
+    dashboard_total_issues: int = 0
+    dashboard_open_count: int = 0
+    dashboard_resolved_count: int = 0
+    dashboard_unresolved_priority: list[dict] = []
     dashboard_avg_resolution_hours: float | None = None
     needs_attention: list[OldestRow] = []
     dashboard_recent_activity: list[DashboardActivityRow] = []
     dashboard_created_vs_resolved: list[CreatedResolvedRow] = []
+    dashboard_pulse_text: str = ""
+    dashboard_oldest_unresolved_age: float | None = None
+    dashboard_reopened_count: int = 0
     show_create_issue: bool = False
     form_error: str = ""
     show_edit_issue: bool = False
@@ -241,6 +300,7 @@ class AppState(rx.State):
     status_filter: str = FILTER_ALL
     priority_filter: str = FILTER_ALL
     category_filter: str = FILTER_ALL
+    assignee_filter: str = FILTER_ALL
     sort_option: str = DEFAULT_SORT
     has_issues: bool = False
     issues_loaded: bool = False
@@ -284,6 +344,7 @@ class AppState(rx.State):
     detail_issue_found: bool = False
     detail_loading: bool = True
     detail_activity: list[ActivityRow] = []
+    detail_insight: str = ""
 
     @rx.var
     def page_title(self) -> str:
@@ -293,7 +354,7 @@ class AppState(rx.State):
         titles = {
             "/": "Dashboard",
             "/analytics": "Analytics",
-            "/settings": "Settings",
+            "/settings": "About",
         }
         return titles.get(path, "Trackr")
 
@@ -309,8 +370,24 @@ class AppState(rx.State):
             or self.status_filter != FILTER_ALL
             or self.priority_filter != FILTER_ALL
             or self.category_filter != FILTER_ALL
+            or self.assignee_filter != FILTER_ALL
             or self.sort_option != DEFAULT_SORT
         )
+
+    @rx.var
+    def active_saved_view(self) -> str:
+        current = (
+            self.search_query,
+            self.status_filter,
+            self.priority_filter,
+            self.category_filter,
+            self.assignee_filter,
+            self.sort_option,
+        )
+        for name, expected in SAVED_VIEW_FILTERS.items():
+            if current == expected:
+                return name
+        return ""
 
     @rx.var
     def analytics_resolution_rate_label(self) -> str:
@@ -339,6 +416,36 @@ class AppState(rx.State):
         return f"{self.analytics_critical_unresolved_rate:.1f}% of Critical"
 
     @rx.var
+    def analytics_aging_insight(self) -> str:
+        """One-line aging note from already-loaded bucket counts."""
+        for row in self.issue_aging:
+            if row["label"].startswith("15+") and row["count"] > 0:
+                count = row["count"]
+                if count == 1:
+                    return "1 unresolved issue is 15+ days old."
+                return f"{count} unresolved issues are 15+ days old."
+        return "Currently unresolved issues by age."
+
+    @rx.var
+    def resolution_by_priority_display(self) -> list[dict]:
+        """Priority rows with the same hours/days label used by Analytics KPIs."""
+        rows: list[dict] = []
+        for row in self.resolution_by_priority:
+            hours = row["hours"]
+            if hours is None:
+                display = "—"
+            elif hours < 48:
+                display = f"{hours:.1f} hours"
+            else:
+                display = f"{hours / 24:.1f} days"
+            rows.append({
+                "label": row["label"],
+                "hours": hours,
+                "display": display,
+            })
+        return rows
+
+    @rx.var
     def resolution_by_priority_chart(self) -> list[dict]:
         """Chart rows with numeric hours only; missing groups stay off the chart."""
         return [
@@ -348,6 +455,49 @@ class AppState(rx.State):
         ]
 
     @rx.var
+    def dashboard_unresolved_count(self) -> int:
+        return self.dashboard_open_count + self.dashboard_in_progress
+
+    @rx.var
+    def dashboard_pulse_state(self) -> str:
+        """Workspace-health label from already-loaded Dashboard counts."""
+        if self.dashboard_open_count + self.dashboard_in_progress <= 0:
+            return "Workspace clear"
+        if self.dashboard_critical_unresolved > 0:
+            return "Needs attention"
+        return "Monitoring"
+
+    @rx.var
+    def dashboard_pulse_card_class(self) -> str:
+        """State-aware Pulse surface: attention, monitoring, or clear."""
+        if self.dashboard_open_count + self.dashboard_in_progress <= 0:
+            theme = "trackr-pulse-card-clear"
+        elif self.dashboard_critical_unresolved > 0:
+            theme = "trackr-pulse-card-attention"
+        else:
+            theme = "trackr-pulse-card-monitoring"
+        return f"border px-4 py-2.5 {theme}"
+
+    @rx.var
+    def dashboard_oldest_unresolved_label(self) -> str:
+        age = self.dashboard_oldest_unresolved_age
+        if age is None:
+            return "—"
+        return f"{age}d"
+
+    @rx.var
+    def pulse_unresolved_aria(self) -> str:
+        count = self.dashboard_unresolved_count
+        noun = "issue" if count == 1 else "issues"
+        return f"View {count} unresolved {noun}"
+
+    @rx.var
+    def pulse_critical_aria(self) -> str:
+        count = self.dashboard_critical_unresolved
+        noun = "issue" if count == 1 else "issues"
+        return f"View {count} unresolved Critical {noun}"
+
+    @rx.var
     def dashboard_avg_resolution_label(self) -> str:
         hours = self.dashboard_avg_resolution_hours
         if hours is None:
@@ -355,6 +505,51 @@ class AppState(rx.State):
         if hours < 48:
             return f"{hours:.1f} hours"
         return f"{hours / 24:.1f} days"
+
+    @rx.var
+    def dashboard_status_mix(self) -> list[dict]:
+        """Pie slices from status counts already loaded for the Dashboard."""
+        return [
+            {"name": "Open", "value": self.dashboard_open_count},
+            {"name": "In Progress", "value": self.dashboard_in_progress},
+            {"name": "Resolved", "value": self.dashboard_resolved_count},
+        ]
+
+    @rx.var
+    def dashboard_critical_takeaway(self) -> str:
+        """Critical share of unresolved work from already-loaded counts."""
+        total_unresolved = self.dashboard_open_count + self.dashboard_in_progress
+        if total_unresolved <= 0:
+            return "No unresolved issues."
+        noun = "issue" if total_unresolved == 1 else "issues"
+        return (
+            f"{self.dashboard_critical_unresolved} of {total_unresolved} "
+            f"unresolved {noun} are Critical"
+        )
+
+    @rx.var
+    def dashboard_momentum_lead(self) -> str:
+        """Latest-month counts from the already-loaded Created vs Resolved series."""
+        if not self.dashboard_created_vs_resolved:
+            return ""
+        row = self.dashboard_created_vs_resolved[-1]
+        return (
+            f"{row['period']}: {row['created']} created · "
+            f"{row['resolved']} resolved · "
+        )
+
+    @rx.var
+    def dashboard_momentum_net(self) -> str:
+        """Net-backlog phrase for the latest trend row. No extra query."""
+        if not self.dashboard_created_vs_resolved:
+            return ""
+        row = self.dashboard_created_vs_resolved[-1]
+        net = int(row["created"]) - int(row["resolved"])
+        if net > 0:
+            return f"net backlog +{net}"
+        if net < 0:
+            return f"net backlog {net}"
+        return "net backlog unchanged"
 
     def load_dashboard_data(self):
         """Load unfiltered operational overview data for the dashboard."""
@@ -367,7 +562,7 @@ class AppState(rx.State):
                 resolved_count,
                 rate,
             ) = status_summary(session)
-            unresolved_count, _unresolved_rate = critical_unresolved(session)
+            critical_unresolved_count, _unresolved_rate = critical_unresolved(session)
             avg_hours, _median, _by_priority = resolution_from_rows(
                 resolved_issue_rows(session)
             )
@@ -378,21 +573,55 @@ class AppState(rx.State):
                     )
                 ).all()
             )
-            attention = load_needs_attention(session, now)
+            oldest_age = oldest_unresolved_age_days(session, now)
+            attention = load_needs_attention(
+                session, now, global_oldest_age=oldest_age
+            )
             activity = recent_activity_feed(session, _format_datetime)
             trend = created_vs_resolved(session)
+            reopened = reopened_issue_count(session)
+            unresolved_priorities = unresolved_priority_counts(session)
 
+        unresolved_total = open_count + in_progress_count
         self.open_issues = str(open_count)
-        self.critical_issues = str(unresolved_count)
+        self.critical_issues = str(critical_unresolved_count)
         self.resolved_issues = str(resolved_count)
         self.resolution_rate = f"{rate:.1f}%"
-        self.dashboard_critical_unresolved = unresolved_count
+        self.dashboard_critical_unresolved = critical_unresolved_count
         self.dashboard_in_progress = in_progress_count
+        self.dashboard_total_issues = total
+        self.dashboard_open_count = open_count
+        self.dashboard_resolved_count = resolved_count
+        max_unresolved_priority = max(
+            (row["count"] for row in unresolved_priorities),
+            default=0,
+        )
+        self.dashboard_unresolved_priority = [
+            {
+                "label": row["label"],
+                "count": row["count"],
+                "bar_pct": (
+                    round((row["count"] / max_unresolved_priority) * 100)
+                    if max_unresolved_priority
+                    else 0
+                ),
+            }
+            for row in unresolved_priorities
+        ]
         self.dashboard_avg_resolution_hours = avg_hours
         self.recent_issues = [_to_issue_row(issue) for issue in recent_records]
         self.needs_attention = attention
         self.dashboard_recent_activity = activity
         self.dashboard_created_vs_resolved = trend
+        self.dashboard_oldest_unresolved_age = oldest_age
+        self.dashboard_reopened_count = reopened
+        self.dashboard_pulse_text = pulse_text(
+            total,
+            unresolved_total,
+            critical_unresolved_count,
+            oldest_age,
+            reopened,
+        )
         self.has_issues = total > 0
         self.dashboard_loaded = True
 
@@ -405,12 +634,15 @@ class AppState(rx.State):
                 self.status_filter,
                 self.priority_filter,
                 self.category_filter,
+                self.assignee_filter,
                 self.sort_option,
             )
             records = list(session.exec(statement).all())
 
         self.has_issues = existing_id is not None
-        self.issues = [_to_issue_row(issue) for issue in records]
+        self.issues = [
+            _to_issue_row(issue, self.search_query) for issue in records
+        ]
         self.issues_loaded = True
 
     def _on_issue_detail_page(self) -> bool:
@@ -430,6 +662,7 @@ class AppState(rx.State):
         self.detail_issue_found = False
         self.detail_loading = False
         self.detail_activity = []
+        self.detail_insight = ""
 
     def load_issue_detail(self):
         """Load one issue from the database using the dynamic route id."""
@@ -475,6 +708,7 @@ class AppState(rx.State):
             self.detail_activity = [
                 to_activity_row(row, _format_datetime) for row in records
             ]
+            self.detail_insight = issue_insight_text(issue, records, utc_now())
             self.detail_issue_found = True
             self.detail_loading = False
 
@@ -525,7 +759,17 @@ class AppState(rx.State):
         self.oldest_unresolved = oldest
         self.resolution_by_priority = by_priority
         self.most_active_issues = active_issues
-        self.assignee_workload = workload
+        max_active = max((row["count"] for row in workload), default=0)
+        self.assignee_workload = [
+            {
+                "assignee": row["assignee"],
+                "count": row["count"],
+                "bar_pct": (
+                    round((row["count"] / max_active) * 100) if max_active else 0
+                ),
+            }
+            for row in workload
+        ]
         self.analytics_loaded = True
 
     def set_search_query(self, value: str):
@@ -548,9 +792,86 @@ class AppState(rx.State):
         self.category_filter = value
         self.load_issues()
 
+    def set_assignee_filter(self, value: str):
+        self.assignee_filter = value
+        self.load_issues()
+
     def set_sort_option(self, value: str):
         self.sort_option = value
         self.load_issues()
+
+    def apply_saved_view(self, name: str):
+        """Apply a named preset to the existing filter fields."""
+        preset = SAVED_VIEW_FILTERS.get(name)
+        if preset is None:
+            return
+        (
+            self.search_query,
+            self.status_filter,
+            self.priority_filter,
+            self.category_filter,
+            self.assignee_filter,
+            self.sort_option,
+        ) = preset
+        self.load_issues()
+
+    def _apply_issue_filters(
+        self,
+        search_query: str,
+        status_filter: str,
+        priority_filter: str,
+        category_filter: str,
+        assignee_filter: str,
+        sort_option: str,
+    ):
+        self.search_query = search_query
+        self.status_filter = status_filter
+        self.priority_filter = priority_filter
+        self.category_filter = category_filter
+        self.assignee_filter = assignee_filter
+        self.sort_option = sort_option
+        self.load_issues()
+
+    def open_pulse_unresolved(self):
+        """Open Issues with the existing Unresolved filter and Newest sort."""
+        self._apply_issue_filters(
+            "",
+            FILTER_UNRESOLVED,
+            FILTER_ALL,
+            FILTER_ALL,
+            FILTER_ALL,
+            DEFAULT_SORT,
+        )
+        return rx.redirect("/issues")
+
+    def open_pulse_critical(self):
+        """Open Issues with the existing Critical saved-view filters."""
+        self.apply_saved_view("Critical")
+        return rx.redirect("/issues")
+
+    def export_issues_csv(self):
+        """Download the current filtered Issue rows as CSV."""
+        with rx.session() as session:
+            records = list(
+                session.exec(
+                    _filtered_issue_statement(
+                        self.search_query,
+                        self.status_filter,
+                        self.priority_filter,
+                        self.category_filter,
+                        self.assignee_filter,
+                        self.sort_option,
+                    )
+                ).all()
+            )
+        if not records:
+            return
+        filename = f"trackr_issues_{utc_now().strftime('%Y-%m-%d')}.csv"
+        return rx.download(
+            data=issues_csv(records),
+            filename=filename,
+            mime_type="text/csv",
+        )
 
     def clear_filters(self):
         """Reset search, filters, and sort, then reload the full list."""
@@ -558,6 +879,7 @@ class AppState(rx.State):
         self.status_filter = FILTER_ALL
         self.priority_filter = FILTER_ALL
         self.category_filter = FILTER_ALL
+        self.assignee_filter = FILTER_ALL
         self.sort_option = DEFAULT_SORT
         self.load_issues()
 

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import statistics
 from calendar import month_abbr
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from sqlalchemy import distinct
 from sqlmodel import Session, case, extract, func, select
@@ -49,6 +49,7 @@ class AssigneeRow(TypedDict):
 
     assignee: str
     count: int
+    bar_pct: NotRequired[int]
 
 
 class CreatedResolvedRow(TypedDict):
@@ -67,6 +68,7 @@ class OldestRow(TypedDict):
     status: str
     priority: str
     age_days: float
+    age_bar_pct: int
 
 
 class ResolutionPriorityRow(TypedDict):
@@ -249,6 +251,7 @@ def aging_and_oldest(
             "status": status,
             "priority": priority,
             "age_days": round(age, 1),
+            "age_bar_pct": 0,
         })
 
     aging = [
@@ -291,6 +294,19 @@ def created_vs_resolved(session: Session) -> list[CreatedResolvedRow]:
 
 def priority_breakdown(session: Session) -> list[CountRow]:
     return _fill_labels(PRIORITY_SORT_ORDER, _counts_by(session, Issue.priority))
+
+
+def unresolved_priority_counts(session: Session) -> list[CountRow]:
+    """Unresolved issue counts for every priority, including zeros."""
+    rows = session.exec(
+        select(Issue.priority, func.count(Issue.id))
+        .where(Issue.status != "Resolved")
+        .group_by(Issue.priority)
+    ).all()
+    counts = {
+        str(label): int(count) for label, count in rows if label is not None
+    }
+    return _fill_labels(PRIORITY_SORT_ORDER, counts)
 
 
 def category_breakdown(session: Session) -> list[CountRow]:
@@ -388,6 +404,95 @@ def most_active_issues(session: Session) -> list[ActiveIssueRow]:
     ]
 
 
+def pulse_text(
+    total_issues: int,
+    unresolved_count: int,
+    critical_unresolved_count: int,
+    oldest_unresolved_age: float | None,
+    reopened_count: int,
+) -> str:
+    """Format Trackr Pulse from values already loaded for the dashboard."""
+    if total_issues <= 0:
+        return "No issues yet."
+    if unresolved_count <= 0:
+        return "No unresolved issues · workspace is clear"
+    if critical_unresolved_count > 0:
+        critical_part = f"{critical_unresolved_count} critical"
+    else:
+        critical_part = "no Critical issues"
+    parts = [f"{unresolved_count} unresolved", critical_part]
+    if oldest_unresolved_age is not None:
+        parts.append(f"oldest unresolved {oldest_unresolved_age}d")
+    if reopened_count > 0:
+        parts.append(f"{reopened_count} reopened")
+    return " · ".join(parts)
+
+
+def oldest_unresolved_age_days(session: Session, now: datetime) -> float | None:
+    """Age in days of the oldest unresolved issue, or None if none exist."""
+    created_at = session.exec(
+        select(func.min(Issue.created_at)).where(Issue.status != "Resolved")
+    ).one()
+    if created_at is None:
+        return None
+    return round(_age_days(now, created_at), 1)
+
+
+def issue_insight_text(
+    issue: Issue,
+    records: Sequence[IssueActivity],
+    now: datetime,
+) -> str:
+    """One operational line from an Issue and its already-loaded activity."""
+    change_count = sum(
+        1 for row in records if row.event_type == ACTIVITY_FIELD_CHANGED
+    )
+    reopen_count = sum(
+        1
+        for row in records
+        if row.event_type == ACTIVITY_FIELD_CHANGED
+        and row.field_name == "status"
+        and row.old_value == "Resolved"
+        and row.new_value in ("Open", "In Progress")
+    )
+    change_part = "1 change" if change_count == 1 else f"{change_count} changes"
+    if issue.status == "Resolved":
+        hours = _duration_hours(issue.created_at, issue.resolved_at)
+        if hours is None:
+            lead = "Resolved"
+        elif hours < 48:
+            lead = f"Resolved in {hours:.1f} hours"
+        else:
+            lead = f"Resolved in {hours / 24:.1f} days"
+    else:
+        age = round(_age_days(now, issue.created_at), 1)
+        lead = f"{issue.status} for {age} days"
+    parts = [lead, change_part]
+    if reopen_count > 0:
+        parts.append(f"Reopened {reopen_count}×")
+    return " · ".join(parts)
+
+
+def _with_age_bar_pct(
+    rows: list[OldestRow],
+    max_age: float | None = None,
+) -> list[OldestRow]:
+    """Set age_bar_pct relative to max_age, or the oldest row if omitted."""
+    scale = (
+        max_age
+        if max_age is not None
+        else max((row["age_days"] for row in rows), default=0.0)
+    )
+    scaled: list[OldestRow] = []
+    for row in rows:
+        if scale > 0:
+            pct = round((row["age_days"] / scale) * 100)
+        else:
+            pct = 0
+        scaled.append({**row, "age_bar_pct": pct})
+    return scaled
+
+
 NEEDS_ATTENTION_LIMIT = 5
 RECENT_ACTIVITY_LIMIT = 6
 
@@ -396,6 +501,7 @@ def needs_attention(
     session: Session,
     now: datetime,
     limit: int = NEEDS_ATTENTION_LIMIT,
+    global_oldest_age: float | None = None,
 ) -> list[OldestRow]:
     """Unresolved issues ranked Critical→Low, then oldest first."""
     priority_rank = case(
@@ -417,16 +523,18 @@ def needs_attention(
         .order_by(priority_rank, Issue.created_at.asc())
         .limit(limit)
     ).all()
-    return [
+    built: list[OldestRow] = [
         {
             "id": int(issue_id or 0),
             "title": title,
             "status": status,
             "priority": priority,
             "age_days": round(_age_days(now, created_at), 1),
+            "age_bar_pct": 0,
         }
         for issue_id, title, status, priority, created_at in rows
     ]
+    return _with_age_bar_pct(built, max_age=global_oldest_age)
 
 
 def recent_activity_feed(

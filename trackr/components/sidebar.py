@@ -9,7 +9,7 @@ NAV_ITEMS = [
     {"label": "Dashboard", "href": "/"},
     {"label": "Issues", "href": "/issues"},
     {"label": "Analytics", "href": "/analytics"},
-    {"label": "Settings", "href": "/settings"},
+    {"label": "About", "href": "/settings"},
 ]
 
 
@@ -61,6 +61,7 @@ def _nav_link(label: str, href: str) -> rx.Component:
         href=href,
         underline="none",
         width="100%",
+        style={"_focus_visible": styles.FOCUS_VISIBLE},
     )
 
 
@@ -69,15 +70,18 @@ def _mobile_link(label: str, href: str) -> rx.Component:
     return rx.link(
         rx.text(
             label,
-            size="1",
+            size="2",
             weight=rx.cond(is_active, "medium", "regular"),
         ),
         href=href,
         underline="none",
+        class_name="rounded-md px-2 py-2",
         style={
             "color": rx.cond(is_active, styles.ACCENT, styles.TEXT_SECONDARY),
+            "backgroundColor": rx.cond(is_active, styles.ACCENT_TINT, "transparent"),
             "transition": styles.TRANSITION,
             "_hover": {"color": styles.ACCENT_HOVER},
+            "_focus_visible": styles.FOCUS_VISIBLE,
         },
     )
 
@@ -99,7 +103,7 @@ def sidebar() -> rx.Component:
                     class_name="mt-1",
                     style={"color": styles.TEXT_MUTED},
                 ),
-                class_name="px-4 py-6",
+                class_name="px-4 py-5",
             ),
             rx.vstack(
                 *[_nav_link(item["label"], item["href"]) for item in NAV_ITEMS],
@@ -135,7 +139,7 @@ def mobile_nav() -> rx.Component:
             rx.spacer(),
             rx.hstack(
                 *[_mobile_link(item["label"], item["href"]) for item in NAV_ITEMS],
-                spacing="4",
+                spacing="2",
                 wrap="wrap",
                 justify="end",
             ),

@@ -1,11 +1,10 @@
-"""Shared page layout wrapping sidebar, navbar, and content."""
+"""Shared page layout wrapping sidebar, mobile navigation, and content."""
 
 from collections.abc import Callable
 
 import reflex as rx
 
 from trackr import styles
-from trackr.components.navbar import navbar
 from trackr.components.sidebar import mobile_nav, sidebar
 
 
@@ -18,10 +17,10 @@ def template(page: Callable[[], rx.Component]):
             rx.flex(
                 sidebar(),
                 rx.box(
-                    navbar(),
                     rx.box(
                         page(),
-                        class_name="px-6 py-8 lg:px-10",
+                        class_name=f"{styles.CONTENT_X_PADDING} py-6",
+                        style=styles.CONTENT_INNER,
                     ),
                     class_name="min-w-0 flex-1",
                 ),

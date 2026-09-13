@@ -16,18 +16,65 @@ from trackr.template import template
 def _issue_table_row(issue: IssueRow) -> rx.Component:
     return rx.table.row(
         rx.table.cell(
-            rx.text(issue["id"], size="2", style={"color": styles.TEXT_MUTED})
+            rx.text(issue["id"], size="1", style={"color": styles.TEXT_MUTED})
         ),
         rx.table.cell(
-            rx.link(
-                rx.text(
-                    issue["title"],
-                    size="2",
-                    weight="medium",
+            rx.vstack(
+                rx.link(
+                    rx.cond(
+                        issue["title_hit"] != "",
+                        rx.text(
+                            issue["title_prefix"],
+                            rx.text(
+                                issue["title_hit"],
+                                as_="span",
+                                style={
+                                    "backgroundColor": styles.ACCENT_TINT,
+                                    "borderRadius": "2px",
+                                    "fontWeight": "500",
+                                },
+                            ),
+                            issue["title_suffix"],
+                            size="2",
+                            weight="medium",
+                            class_name="break-words",
+                        ),
+                        rx.text(
+                            issue["title"],
+                            size="2",
+                            weight="medium",
+                            class_name="break-words",
+                        ),
+                    ),
+                    href="/issues/" + issue["id"].to_string(),
+                    underline="none",
+                    class_name="min-w-0",
+                    style=styles.LINK,
                 ),
-                href="/issues/" + issue["id"].to_string(),
-                underline="none",
-                style=styles.LINK,
+                rx.cond(
+                    issue["match_excerpt"] != "",
+                    rx.text(
+                        "Matched in description: “",
+                        issue["excerpt_prefix"],
+                        rx.text(
+                            issue["excerpt_hit"],
+                            as_="span",
+                            style={
+                                "backgroundColor": styles.ACCENT_TINT,
+                                "borderRadius": "2px",
+                                "fontWeight": "500",
+                            },
+                        ),
+                        issue["excerpt_suffix"],
+                        "”",
+                        size="1",
+                        class_name="break-words",
+                        style={"color": styles.TEXT_MUTED},
+                    ),
+                ),
+                spacing="1",
+                align="start",
+                class_name="min-w-0",
             )
         ),
         rx.table.cell(status_badge(issue["status"])),
@@ -39,23 +86,23 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
             rx.text(issue["assignee"], size="2", style={"color": styles.TEXT_SECONDARY})
         ),
         rx.table.cell(
-            rx.text(issue["created_at"], size="2", style={"color": styles.TEXT_MUTED})
+            rx.text(issue["created_at"], size="1", style={"color": styles.TEXT_MUTED})
         ),
         rx.table.cell(
             rx.hstack(
                 rx.button(
                     "Edit",
                     size="1",
-                    variant="ghost",
+                    variant="outline",
                     on_click=AppState.open_edit_issue(issue["id"]),
-                    style={"color": styles.TEXT_PRIMARY},
+                    style=styles.TABLE_EDIT_BUTTON,
                 ),
                 rx.button(
                     "Delete",
                     size="1",
-                    variant="ghost",
+                    variant="outline",
                     on_click=AppState.open_delete_issue(issue["id"], issue["title"]),
-                    style={"color": styles.ACCENT_CRITICAL},
+                    style=styles.TABLE_DELETE_BUTTON,
                 ),
                 spacing="2",
             )
@@ -69,14 +116,20 @@ def _issues_table() -> rx.Component:
         rx.table.root(
             rx.table.header(
                 rx.table.row(
-                    rx.table.column_header_cell("ID"),
-                    rx.table.column_header_cell("Title"),
-                    rx.table.column_header_cell("Status"),
-                    rx.table.column_header_cell("Priority"),
-                    rx.table.column_header_cell("Category"),
-                    rx.table.column_header_cell("Assignee"),
-                    rx.table.column_header_cell("Created"),
-                    rx.table.column_header_cell("Actions"),
+                    rx.table.column_header_cell("ID", style=styles.TABLE_HEADER),
+                    rx.table.column_header_cell("Title", style=styles.TABLE_HEADER),
+                    rx.table.column_header_cell("Status", style=styles.TABLE_HEADER),
+                    rx.table.column_header_cell(
+                        "Priority", style=styles.TABLE_HEADER
+                    ),
+                    rx.table.column_header_cell(
+                        "Category", style=styles.TABLE_HEADER
+                    ),
+                    rx.table.column_header_cell(
+                        "Assignee", style=styles.TABLE_HEADER
+                    ),
+                    rx.table.column_header_cell("Created", style=styles.TABLE_HEADER),
+                    rx.table.column_header_cell("Actions", style=styles.TABLE_HEADER),
                 )
             ),
             rx.table.body(
@@ -87,11 +140,8 @@ def _issues_table() -> rx.Component:
             size="2",
             style={"minWidth": "760px"},
         ),
-        class_name="mt-6 overflow-x-auto rounded-md border",
-        style={
-            "backgroundColor": styles.BG_SURFACE,
-            "borderColor": styles.BORDER,
-        },
+        class_name="mt-4 overflow-x-auto border",
+        style=styles.PANEL,
     )
 
 
@@ -121,13 +171,10 @@ def _issues_body() -> rx.Component:
                         size="2",
                         on_click=AppState.clear_filters,
                         class_name="mt-3",
-                        style={"color": styles.TEXT_PRIMARY},
+                        style=styles.GHOST_BUTTON,
                     ),
-                    class_name="mt-6 rounded-md border p-8",
-                    style={
-                        "backgroundColor": styles.BG_SURFACE,
-                        "borderColor": styles.BORDER,
-                    },
+                    class_name="mt-4 border px-6 py-5",
+                    style=styles.PANEL,
                 ),
                 rx.box(
                     rx.text(
@@ -141,11 +188,8 @@ def _issues_body() -> rx.Component:
                         class_name="mt-2",
                         style={"color": styles.TEXT_MUTED},
                     ),
-                    class_name="mt-6 rounded-md border p-8",
-                    style={
-                        "backgroundColor": styles.BG_SURFACE,
-                        "borderColor": styles.BORDER,
-                    },
+                    class_name="mt-4 border px-6 py-5",
+                    style=styles.PANEL,
                 ),
             ),
         ),
@@ -161,7 +205,7 @@ def issues() -> rx.Component:
             rx.box(
                 rx.heading(
                     "Issues",
-                    size="5",
+                    size="6",
                     weight="medium",
                     style={"color": styles.TEXT_PRIMARY},
                 ),
@@ -172,12 +216,25 @@ def issues() -> rx.Component:
                     style={"color": styles.TEXT_SECONDARY},
                 ),
             ),
-            rx.button(
-                "+ New Issue",
-                variant="solid",
-                size="2",
-                on_click=AppState.open_create_issue,
-                style=styles.PRIMARY_BUTTON,
+            rx.flex(
+                rx.button(
+                    "Export CSV",
+                    variant="outline",
+                    size="2",
+                    on_click=AppState.export_issues_csv,
+                    disabled=AppState.issues.length() == 0,
+                    style=styles.SECONDARY_BUTTON,
+                ),
+                rx.button(
+                    "+ New Issue",
+                    variant="solid",
+                    size="2",
+                    on_click=AppState.open_create_issue,
+                    style=styles.PRIMARY_BUTTON,
+                ),
+                gap="3",
+                wrap="wrap",
+                align="center",
             ),
             justify="between",
             align="start",
