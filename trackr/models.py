@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 
+from sqlalchemy import CheckConstraint, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -16,6 +17,13 @@ def utc_now() -> datetime:
 class Issue(SQLModel, table=True):
     """A tracked software issue."""
 
+    __table_args__ = (
+        CheckConstraint(
+            "parent_issue_id IS NULL OR parent_issue_id != id",
+            name="ck_issue_no_self_parent",
+        ),
+    )
+
     id: int | None = Field(default=None, primary_key=True)
     title: str
     description: str = ""
@@ -27,6 +35,9 @@ class Issue(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now)
     resolved_at: datetime | None = None
     archived_at: datetime | None = None
+    parent_issue_id: int | None = Field(
+        default=None, foreign_key="issue.id", index=True
+    )
 
 
 class IssueActivity(SQLModel, table=True):
@@ -55,3 +66,26 @@ class IssueTag(SQLModel, table=True):
 
     issue_id: int = Field(foreign_key="issue.id", primary_key=True)
     tag_id: int = Field(foreign_key="tag.id", primary_key=True, index=True)
+
+
+class IssueRelation(SQLModel, table=True):
+    """Directed or canonicalized link between two Issues."""
+
+    __table_args__ = (
+        UniqueConstraint(
+            "source_issue_id",
+            "target_issue_id",
+            "relation_type",
+            name="uq_issuerelation_endpoints_type",
+        ),
+        CheckConstraint(
+            "source_issue_id != target_issue_id",
+            name="ck_issuerelation_no_self",
+        ),
+    )
+
+    id: int | None = Field(default=None, primary_key=True)
+    source_issue_id: int = Field(foreign_key="issue.id")
+    target_issue_id: int = Field(foreign_key="issue.id", index=True)
+    relation_type: str = Field(max_length=32)
+    created_at: datetime = Field(default_factory=utc_now)

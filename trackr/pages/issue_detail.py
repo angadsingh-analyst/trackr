@@ -3,12 +3,18 @@
 import reflex as rx
 
 from trackr import styles
+from trackr.components.add_relation_dialog import add_relation_dialog
 from trackr.components.archive_issue_dialog import archive_issue_dialog
 from trackr.components.activity_list import activity_list
 from trackr.components.badge import category_badge, priority_badge, status_badge
+from trackr.components.change_parent_dialog import change_parent_dialog
+from trackr.components.create_issue_dialog import create_issue_dialog
 from trackr.components.delete_issue_dialog import delete_issue_dialog
 from trackr.components.edit_issue_dialog import edit_issue_dialog
+from trackr.components.link_subtask_dialog import link_subtask_dialog
 from trackr.components.loading import loading_indicator
+from trackr.components.related_issues import related_issues_section
+from trackr.components.subtask_list import subtask_section
 from trackr.components.tag_chip import detail_tag_chips
 from trackr.constants import STATUSES
 from trackr.state import AppState
@@ -220,6 +226,8 @@ def _found_content() -> rx.Component:
             style=styles.PANEL,
             width="100%",
         ),
+        subtask_section(),
+        related_issues_section(),
         activity_list(),
         spacing="6",
         width="100%",
@@ -265,6 +273,10 @@ def issue_detail() -> rx.Component:
         edit_issue_dialog(),
         archive_issue_dialog(),
         delete_issue_dialog(),
+        create_issue_dialog(),
+        add_relation_dialog(),
+        link_subtask_dialog(),
+        change_parent_dialog(),
         rx.cond(
             AppState.detail_loading,
             loading_indicator(),

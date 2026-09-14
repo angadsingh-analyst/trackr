@@ -1,4 +1,4 @@
-"""One-time copy of Issue, Tag, and IssueTag rows from local SQLite to PostgreSQL.
+"""One-time copy of Issue, Tag, IssueTag, and IssueRelation rows from local SQLite to PostgreSQL.
 
 Source is always trackr.db. Destination is DATABASE_URL.
 Does not run on application startup.
@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, func, text
 from sqlmodel import Session, select
 
-from trackr.models import Issue, IssueTag, Tag
+from trackr.models import Issue, IssueRelation, IssueTag, Tag
 
 SQLITE_PATH = Path(__file__).resolve().parent.parent / "trackr.db"
 SQLITE_URL = f"sqlite:///{SQLITE_PATH}"
@@ -41,7 +41,7 @@ def _require_postgres_url() -> str:
     return url
 
 
-def _copy_issue(issue: Issue) -> Issue:
+def _copy_issue(issue: Issue, parent_issue_id: int | None = None) -> Issue:
     return Issue(
         id=issue.id,
         title=issue.title,
@@ -54,6 +54,7 @@ def _copy_issue(issue: Issue) -> Issue:
         updated_at=issue.updated_at,
         resolved_at=issue.resolved_at,
         archived_at=issue.archived_at,
+        parent_issue_id=parent_issue_id,
     )
 
 
@@ -81,6 +82,12 @@ def migrate() -> None:
             source_tags = list(sqlite_session.exec(select(Tag)).all())
             source_issues = list(sqlite_session.exec(select(Issue)).all())
             source_links = list(sqlite_session.exec(select(IssueTag)).all())
+            source_relations = list(sqlite_session.exec(select(IssueRelation)).all())
+            parent_ids = {
+                issue.id: issue.parent_issue_id
+                for issue in source_issues
+                if issue.id is not None
+            }
 
         with Session(postgres_engine) as postgres_session:
             existing_issues = (
@@ -90,7 +97,15 @@ def migrate() -> None:
             existing_links = (
                 postgres_session.exec(select(func.count(IssueTag.issue_id))).one() or 0
             )
-            if int(existing_issues) > 0 or int(existing_tags) > 0 or int(existing_links) > 0:
+            existing_relations = (
+                postgres_session.exec(select(func.count(IssueRelation.id))).one() or 0
+            )
+            if (
+                int(existing_issues) > 0
+                or int(existing_tags) > 0
+                or int(existing_links) > 0
+                or int(existing_relations) > 0
+            ):
                 print(
                     "PostgreSQL destination already contains issue or tag records. "
                     "Refusing to copy. Empty the destination tables first "
@@ -102,10 +117,33 @@ def migrate() -> None:
             for tag in source_tags:
                 postgres_session.add(_copy_tag(tag))
             for issue in source_issues:
-                postgres_session.add(_copy_issue(issue))
+                postgres_session.add(_copy_issue(issue, parent_issue_id=None))
+            postgres_session.flush()
+            for issue_id, parent_issue_id in parent_ids.items():
+                if parent_issue_id is None:
+                    continue
+                dest_issue = postgres_session.get(Issue, issue_id)
+                if dest_issue is None:
+                    print(
+                        "Could not apply parent_issue_id; destination issue is missing.",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+                dest_issue.parent_issue_id = parent_issue_id
+                postgres_session.add(dest_issue)
             for link in source_links:
                 postgres_session.add(
                     IssueTag(issue_id=link.issue_id, tag_id=link.tag_id)
+                )
+            for relation in source_relations:
+                postgres_session.add(
+                    IssueRelation(
+                        id=relation.id,
+                        source_issue_id=relation.source_issue_id,
+                        target_issue_id=relation.target_issue_id,
+                        relation_type=relation.relation_type,
+                        created_at=relation.created_at,
+                    )
                 )
             postgres_session.commit()
 
@@ -125,6 +163,17 @@ def migrate() -> None:
                     ),
                     {"max_id": max_tag_id},
                 )
+            max_relation_id = postgres_session.exec(
+                select(func.max(IssueRelation.id))
+            ).one()
+            if max_relation_id is not None:
+                postgres_session.execute(
+                    text(
+                        "SELECT setval("
+                        "pg_get_serial_sequence('issuerelation', 'id'), :max_id)"
+                    ),
+                    {"max_id": max_relation_id},
+                )
             postgres_session.commit()
     except Exception:
         print(
@@ -139,7 +188,8 @@ def migrate() -> None:
 
     print(
         f"Copied {len(source_issues)} issue(s), {len(source_tags)} tag(s), "
-        f"and {len(source_links)} issue-tag link(s) from SQLite to PostgreSQL."
+        f"{len(source_links)} issue-tag link(s), and {len(source_relations)} "
+        "relation(s) from SQLite to PostgreSQL."
     )
 
 

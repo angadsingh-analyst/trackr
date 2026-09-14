@@ -11,9 +11,16 @@ from trackr.constants import (
     ACTIVITY_CREATED,
     ACTIVITY_FIELD_CHANGED,
     ACTIVITY_FIELD_LABELS,
+    ACTIVITY_PARENT_REMOVED,
+    ACTIVITY_PARENT_SET,
+    ACTIVITY_RELATION_ADDED,
+    ACTIVITY_RELATION_REMOVED,
     ACTIVITY_RESTORED,
+    ACTIVITY_SUBTASK_ADDED,
+    ACTIVITY_SUBTASK_REMOVED,
     ACTIVITY_TAG_ADDED,
     ACTIVITY_TAG_REMOVED,
+    RELATION_DISPLAY_LABELS,
     TRACKABLE_FIELDS,
 )
 from trackr.models import Issue, IssueActivity
@@ -99,6 +106,34 @@ def to_activity_row(
         new_display = ""
     elif row.event_type == ACTIVITY_TAG_REMOVED:
         summary = f"Tag removed: {row.old_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type in (ACTIVITY_RELATION_ADDED, ACTIVITY_RELATION_REMOVED):
+        label = RELATION_DISPLAY_LABELS.get(field_name, field_name.replace("_", " "))
+        snapshot = row.new_value if row.event_type == ACTIVITY_RELATION_ADDED else row.old_value
+        verb = "added" if row.event_type == ACTIVITY_RELATION_ADDED else "removed"
+        summary = f"Relation {verb}: {label} {snapshot or ''}".rstrip()
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_SUBTASK_ADDED:
+        summary = f"Subtask added: {row.new_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_SUBTASK_REMOVED:
+        summary = f"Subtask removed: {row.old_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_PARENT_SET:
+        summary = f"Parent set: {row.new_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_PARENT_REMOVED:
+        summary = f"Parent removed: {row.old_value or ''}"
         show_values = False
         old_display = ""
         new_display = ""

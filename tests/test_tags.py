@@ -548,7 +548,7 @@ def test_demo_tag_counts_and_stable_ids(seeded_session):
     assert len(issues) == 30
     assert len(tags) == 7
     assert len(links) == 24
-    assert len(activity) == 84
+    assert len(activity) == 92
     assert {(tag.id, tag.name) for tag in tags} == set(DEMO_TAGS)
     assert {(link.issue_id, link.tag_id) for link in links} == set(DEMO_ISSUE_TAGS)
     untagged = {

@@ -11,14 +11,25 @@ from typing import NotRequired, TypedDict
 
 from trackr.constants import (
     ACTIVITY_ARCHIVED,
+    ACTIVITY_PARENT_SET,
+    ACTIVITY_RELATION_ADDED,
+    ACTIVITY_SUBTASK_ADDED,
     ACTIVITY_TAG_ADDED,
     ACTIVITY_TAG_REMOVED,
     CATEGORIES,
     PRIORITIES,
+    RELATION_BLOCKS,
+    RELATION_DISPLAY_BLOCKED_BY,
+    RELATION_DISPLAY_BLOCKS,
+    RELATION_DISPLAY_DUPLICATED_BY,
+    RELATION_DISPLAY_DUPLICATES,
+    RELATION_DISPLAY_RELATES_TO,
+    RELATION_DUPLICATES,
+    RELATION_RELATES_TO,
     STATUSES,
 )
 
-DEMO_DATA_VERSION = "1.2"
+DEMO_DATA_VERSION = "1.3"
 ANCHOR_HOUR_UTC = 12
 BANNED_TITLE_PHRASES = ("test", "dummy", "crc", "edited", "title only")
 
@@ -58,6 +69,26 @@ DEMO_ISSUE_TAGS: tuple[tuple[int, int], ...] = (
     (29, 7),
     (29, 3),
     (30, 3),
+)
+
+# child_id, parent_id
+DEMO_ISSUE_PARENTS: tuple[tuple[int, int], ...] = (
+    (16, 2),
+    (26, 2),
+    (9, 4),
+    (15, 4),
+    (8, 23),
+)
+
+# id, source_issue_id, target_issue_id, relation_type
+DEMO_ISSUE_RELATIONS: tuple[tuple[int, int, int, str], ...] = (
+    (1, 11, 27, RELATION_BLOCKS),
+    (2, 10, 18, RELATION_BLOCKS),
+    (3, 1, 11, RELATION_RELATES_TO),
+    (4, 3, 17, RELATION_RELATES_TO),
+    (5, 6, 28, RELATION_RELATES_TO),
+    (6, 7, 29, RELATION_RELATES_TO),
+    (7, 21, 4, RELATION_DUPLICATES),
 )
 
 
@@ -285,8 +316,42 @@ def validate_dataset(issues: list[IssueSpec], *, anchor: date | None = None) -> 
         if horizon is not None and updated > horizon:
             raise ValueError(f"updated_at after anchor: {spec['title']}")
 
+    by_id = {spec["id"]: spec for spec in issues}
+    parent_of: dict[int, int] = {}
+    for child_id, parent_id in DEMO_ISSUE_PARENTS:
+        if child_id not in by_id or parent_id not in by_id:
+            raise ValueError("parent link references a missing issue")
+        if child_id == parent_id:
+            raise ValueError("issue cannot parent itself")
+        if child_id in parent_of:
+            raise ValueError("issue has more than one parent")
+        parent_of[child_id] = parent_id
+    parent_ids = {parent_id for _, parent_id in DEMO_ISSUE_PARENTS}
+    for child_id, parent_id in DEMO_ISSUE_PARENTS:
+        if parent_id in parent_of:
+            raise ValueError("parent is itself a subtask")
+        if child_id in parent_ids:
+            raise ValueError("subtask has its own subtasks")
 
-# 28-issue Trackr product workspace. Offsets are relative to the anchor date.
+    seen_relations: set[tuple[int, int, str]] = set()
+    seen_rel_ids: set[int] = set()
+    for rel_id, source_id, target_id, relation_type in DEMO_ISSUE_RELATIONS:
+        if rel_id in seen_rel_ids:
+            raise ValueError("duplicate relation id")
+        seen_rel_ids.add(rel_id)
+        if source_id not in by_id or target_id not in by_id:
+            raise ValueError("relation references a missing issue")
+        if source_id == target_id:
+            raise ValueError("self relation")
+        if relation_type == RELATION_RELATES_TO and source_id > target_id:
+            raise ValueError("relates_to endpoints are not canonical")
+        key = (source_id, target_id, relation_type)
+        if key in seen_relations:
+            raise ValueError("duplicate relation")
+        seen_relations.add(key)
+
+
+# 30-issue Trackr product workspace. Offsets are relative to the anchor date.
 DEMO_TEMPLATES: list[IssueTemplate] = [
     {
         "id": 1,
@@ -319,6 +384,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "field": 'assignee',
                     "old": None,
                     "new": 'Priya Shah',
+                },
+                {
+                    "days": 0,
+                    "hour": 16,
+                    "minute": 0,
+                    "field": RELATION_DISPLAY_RELATES_TO,
+                    "old": None,
+                    "new": "#11 — Session expires during a long-running export",
+                    "event_type": ACTIVITY_RELATION_ADDED,
                 },
             ],
     },
@@ -353,6 +427,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "field": 'status',
                     "old": 'Open',
                     "new": 'In Progress',
+                },
+                {
+                    "days": 1,
+                    "hour": 11,
+                    "minute": 0,
+                    "field": "",
+                    "old": None,
+                    "new": "#16 — CSV export mishandles multiline descriptions",
+                    "event_type": ACTIVITY_SUBTASK_ADDED,
                 },
             ],
     },
@@ -412,6 +495,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "field": 'priority',
                     "old": 'Medium',
                     "new": 'High',
+                },
+                {
+                    "days": 2,
+                    "hour": 10,
+                    "minute": 0,
+                    "field": RELATION_DISPLAY_DUPLICATED_BY,
+                    "old": None,
+                    "new": "#21 — Slow query when filtering large issue sets",
+                    "event_type": ACTIVITY_RELATION_ADDED,
                 },
             ],
     },
@@ -635,6 +727,24 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "old": 'High',
                     "new": 'Critical',
                 },
+                {
+                    "days": 16,
+                    "hour": 14,
+                    "minute": 30,
+                    "field": RELATION_DISPLAY_BLOCKS,
+                    "old": None,
+                    "new": "#27 — Long-running export cancelled mid-stream",
+                    "event_type": ACTIVITY_RELATION_ADDED,
+                },
+                {
+                    "days": 23,
+                    "hour": 16,
+                    "minute": 0,
+                    "field": RELATION_DISPLAY_RELATES_TO,
+                    "old": None,
+                    "new": "#1 — Safari login session expires unexpectedly",
+                    "event_type": ACTIVITY_RELATION_ADDED,
+                },
             ],
     },
     {
@@ -800,6 +910,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "old": 'In Progress',
                     "new": 'Resolved',
                 },
+                {
+                    "days": 66,
+                    "hour": 11,
+                    "minute": 0,
+                    "field": "",
+                    "old": None,
+                    "new": "#2 — CSV export drops timezone information",
+                    "event_type": ACTIVITY_PARENT_SET,
+                },
             ],
     },
     {
@@ -959,6 +1078,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "field": 'status',
                     "old": 'In Progress',
                     "new": 'Resolved',
+                },
+                {
+                    "days": 70,
+                    "hour": 10,
+                    "minute": 0,
+                    "field": RELATION_DISPLAY_DUPLICATES,
+                    "old": None,
+                    "new": "#4 — Dashboard query slows with large datasets",
+                    "event_type": ACTIVITY_RELATION_ADDED,
                 },
             ],
     },
@@ -1133,6 +1261,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "field": 'status',
                     "old": 'Resolved',
                     "new": 'Open',
+                },
+                {
+                    "days": 10,
+                    "hour": 14,
+                    "minute": 30,
+                    "field": RELATION_DISPLAY_BLOCKED_BY,
+                    "old": None,
+                    "new": "#11 — Session expires during a long-running export",
+                    "event_type": ACTIVITY_RELATION_ADDED,
                 },
             ],
     },

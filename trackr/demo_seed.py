@@ -10,18 +10,26 @@ from collections import Counter
 from datetime import date
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import text, update
 from sqlmodel import Session, create_engine, delete
 
 from trackr.constants import (
     ACTIVITY_ARCHIVED,
     ACTIVITY_CREATED,
     ACTIVITY_FIELD_CHANGED,
+    ACTIVITY_PARENT_REMOVED,
+    ACTIVITY_PARENT_SET,
+    ACTIVITY_RELATION_ADDED,
+    ACTIVITY_RELATION_REMOVED,
+    ACTIVITY_SUBTASK_ADDED,
+    ACTIVITY_SUBTASK_REMOVED,
     ACTIVITY_TAG_ADDED,
     ACTIVITY_TAG_REMOVED,
 )
 from trackr.demo_data import (
     DEMO_DATA_VERSION,
+    DEMO_ISSUE_PARENTS,
+    DEMO_ISSUE_RELATIONS,
     DEMO_ISSUE_TAGS,
     DEMO_TAGS,
     IssueSpec,
@@ -31,7 +39,7 @@ from trackr.demo_data import (
     validate_dataset,
     was_reopened,
 )
-from trackr.models import Issue, IssueActivity, IssueTag, Tag
+from trackr.models import Issue, IssueActivity, IssueRelation, IssueTag, Tag
 
 ROOT = Path(__file__).resolve().parents[1]
 SQLITE_URL = "sqlite:///trackr.db"
@@ -90,6 +98,8 @@ def summarize_dataset(issues: list[IssueSpec], anchor: date) -> dict:
         "issues": len(issues),
         "tags": len(DEMO_TAGS),
         "issue_tags": len(DEMO_ISSUE_TAGS),
+        "relations": len(DEMO_ISSUE_RELATIONS),
+        "subtasks": len(DEMO_ISSUE_PARENTS),
         "activity": activity,
         "status": Counter(spec["status"] for spec in issues),
         "priority": Counter(spec["priority"] for spec in issues),
@@ -107,6 +117,8 @@ def print_dry_run(summary: dict) -> None:
     print(f"Issues: {summary['issues']}")
     print(f"Tags: {summary['tags']}")
     print(f"Issue tags: {summary['issue_tags']}")
+    print(f"Relations: {summary['relations']}")
+    print(f"Subtasks: {summary['subtasks']}")
     print(f"Activity events: {summary['activity']}")
     print(
         "Statuses: "
@@ -205,6 +217,24 @@ def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, i
                         created_at=event["at"],
                     )
                 )
+            elif event_type in {
+                ACTIVITY_RELATION_ADDED,
+                ACTIVITY_RELATION_REMOVED,
+                ACTIVITY_SUBTASK_ADDED,
+                ACTIVITY_SUBTASK_REMOVED,
+                ACTIVITY_PARENT_SET,
+                ACTIVITY_PARENT_REMOVED,
+            }:
+                session.add(
+                    IssueActivity(
+                        issue_id=spec["id"],
+                        event_type=event_type,
+                        field_name=event["field"] or None,
+                        old_value=event["old"],
+                        new_value=event["new"],
+                        created_at=event["at"],
+                    )
+                )
             else:
                 session.add(
                     IssueActivity(
@@ -219,6 +249,25 @@ def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, i
             activity_count += 1
     for issue_id, tag_id in DEMO_ISSUE_TAGS:
         session.add(IssueTag(issue_id=issue_id, tag_id=tag_id))
+    for child_id, parent_id in DEMO_ISSUE_PARENTS:
+        child = session.get(Issue, child_id)
+        if child is None:
+            raise ValueError(f"missing child issue {child_id}")
+        child.parent_issue_id = parent_id
+        session.add(child)
+    for rel_id, source_id, target_id, relation_type in DEMO_ISSUE_RELATIONS:
+        session.add(
+            IssueRelation(
+                id=rel_id,
+                source_issue_id=source_id,
+                target_issue_id=target_id,
+                relation_type=relation_type,
+                created_at=min(
+                    next(spec["created_at"] for spec in issues if spec["id"] == source_id),
+                    next(spec["created_at"] for spec in issues if spec["id"] == target_id),
+                ),
+            )
+        )
     session.flush()
     return len(issues), activity_count
 
@@ -234,7 +283,8 @@ def _reset_sequences_before(session: Session, dialect: str) -> None:
         if sequence is not None:
             session.execute(
                 text(
-                    "DELETE FROM sqlite_sequence WHERE name IN ('issue', 'issueactivity', 'tag')"
+                    "DELETE FROM sqlite_sequence WHERE name IN "
+                    "('issue', 'issueactivity', 'tag', 'issuerelation')"
                 )
             )
     elif dialect == "postgresql":
@@ -243,6 +293,9 @@ def _reset_sequences_before(session: Session, dialect: str) -> None:
             text("ALTER SEQUENCE IF EXISTS issueactivity_id_seq RESTART WITH 1")
         )
         session.execute(text("ALTER SEQUENCE IF EXISTS tag_id_seq RESTART WITH 1"))
+        session.execute(
+            text("ALTER SEQUENCE IF EXISTS issuerelation_id_seq RESTART WITH 1")
+        )
 
 
 def _reset_sequences_after(session: Session, dialect: str) -> None:
@@ -256,7 +309,8 @@ def _reset_sequences_after(session: Session, dialect: str) -> None:
         if sequence is not None:
             session.execute(
                 text(
-                    "DELETE FROM sqlite_sequence WHERE name IN ('issue', 'issueactivity', 'tag')"
+                    "DELETE FROM sqlite_sequence WHERE name IN "
+                    "('issue', 'issueactivity', 'tag', 'issuerelation')"
                 )
             )
             session.execute(
@@ -275,6 +329,12 @@ def _reset_sequences_after(session: Session, dialect: str) -> None:
                 text(
                     "INSERT INTO sqlite_sequence(name, seq) "
                     "SELECT 'tag', COALESCE(MAX(id), 0) FROM tag"
+                )
+            )
+            session.execute(
+                text(
+                    "INSERT INTO sqlite_sequence(name, seq) "
+                    "SELECT 'issuerelation', COALESCE(MAX(id), 0) FROM issuerelation"
                 )
             )
     elif dialect == "postgresql":
@@ -299,12 +359,21 @@ def _reset_sequences_after(session: Session, dialect: str) -> None:
                 "COALESCE((SELECT MAX(id) FROM tag), 1))"
             )
         )
+        session.execute(
+            text(
+                "SELECT setval("
+                "pg_get_serial_sequence('issuerelation', 'id'), "
+                "COALESCE((SELECT MAX(id) FROM issuerelation), 1))"
+            )
+        )
 
 
 def reset_and_seed(
     session: Session, dialect: str, issues: list[IssueSpec]
 ) -> tuple[int, int]:
     try:
+        session.exec(delete(IssueRelation))
+        session.exec(update(Issue).values(parent_issue_id=None))
         session.exec(delete(IssueTag))
         session.exec(delete(IssueActivity))
         session.exec(delete(Issue))

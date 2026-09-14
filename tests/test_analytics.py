@@ -200,3 +200,40 @@ def test_historical_status_changes_include_archived(seeded_session):
     trend = created_vs_resolved(seeded_session)
     periods = {row["period"]: row for row in trend}
     assert periods["May 2026"]["resolved"] >= 1
+
+
+def test_parent_children_and_relations_do_not_multiply_kpis(session):
+    from trackr.constants import RELATION_BLOCKS, RELATION_RELATES_TO
+    from trackr.services.issues import create_issue
+    from trackr.services.relations import create_issue_relation
+    from trackr.services.subtasks import set_issue_parent
+
+    valid = {
+        "title": "Parent",
+        "description": "",
+        "status": "Open",
+        "priority": "High",
+        "category": "Backend",
+        "assignee": "Priya Shah",
+    }
+    clock = datetime(2026, 8, 1, 10, 0, 0)
+    parent = create_issue(session, valid, now=clock).issue
+    children = []
+    for title in ("Child A", "Child B", "Child C"):
+        child = create_issue(session, {**valid, "title": title}, now=clock).issue
+        children.append(child)
+        set_issue_parent(session, child.id, parent.id, now=clock)
+    create_issue_relation(
+        session, parent.id, children[0].id, RELATION_BLOCKS, now=clock
+    )
+    create_issue_relation(
+        session, children[1].id, children[2].id, RELATION_RELATES_TO, now=clock
+    )
+    session.commit()
+    total, open_count, in_progress, resolved, _rate = status_summary(session)
+    assert total == 4
+    assert open_count == 4
+    assert in_progress == 0
+    assert resolved == 0
+    assert len(unresolved_issue_rows(session)) == 4
+    assert critical_unresolved(session) == (0, 0.0)

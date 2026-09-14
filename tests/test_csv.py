@@ -46,6 +46,7 @@ def test_issues_csv_special_cells():
     text = issues_csv([issue, issue2])
     header = text.splitlines()[0]
     assert header == ",".join(CSV_COLUMNS)
+    assert CSV_COLUMNS[-1] == "Tags"
     assert "match_excerpt" not in text
     assert "Say" in text
     assert "hello" in text

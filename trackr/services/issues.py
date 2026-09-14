@@ -25,6 +25,12 @@ from trackr.constants import (
     TITLE_MAX_LENGTH,
 )
 from trackr.models import Issue, IssueActivity, IssueTag, utc_now
+from trackr.services.relations import cleanup_issue_relations
+from trackr.services.subtasks import (
+    cleanup_deleted_issue_hierarchy,
+    set_issue_parent,
+    validate_parent_link,
+)
 from trackr.services.tags import set_issue_tags
 
 
@@ -138,11 +144,25 @@ def create_issue(
     *,
     now: datetime | None = None,
     tag_ids: Sequence[int] = (),
+    parent_issue_id: int | None = None,
 ) -> CreateResult:
-    """Insert an Issue, Created activity, and optional tags. Does not commit."""
+    """Insert an Issue, Created activity, optional tags, and parent. Does not commit."""
     error, cleaned = validate_issue_form(form_data)
     if error or cleaned is None:
         return CreateResult(status="invalid", error=error)
+
+    if parent_issue_id is not None:
+        parent = session.get(Issue, parent_issue_id)
+        failure = validate_parent_link(
+            session, child=None, parent=parent, require_active=True
+        )
+        if failure is not None:
+            if failure.status == "missing":
+                return CreateResult(status="invalid", error="Parent issue was not found.")
+            return CreateResult(
+                status="invalid",
+                error=failure.error or "Parent issue is invalid.",
+            )
 
     clock = _clock(now)
     issue = Issue(
@@ -175,6 +195,15 @@ def create_issue(
             return CreateResult(
                 status="invalid",
                 error=tag_result.error or "One or more tags are invalid.",
+            )
+    if parent_issue_id is not None:
+        parent_result = set_issue_parent(
+            session, issue.id, parent_issue_id, now=clock
+        )
+        if parent_result.status != "updated":
+            return CreateResult(
+                status="invalid",
+                error=parent_result.error or "Unable to assign parent.",
             )
     session.flush()
     return CreateResult(status="created", issue=issue)
@@ -269,13 +298,18 @@ def update_issue_status(
     return UpdateResult(status="updated", issue=issue)
 
 
-def delete_issue(session: Session, issue_id: int) -> DeleteResult:
-    """Permanently delete an archived issue and its activity. Does not commit."""
+def delete_issue(
+    session: Session, issue_id: int, *, now: datetime | None = None
+) -> DeleteResult:
+    """Permanently delete an archived issue and relationship metadata. Does not commit."""
     issue = session.get(Issue, issue_id)
     if issue is None:
         return DeleteResult(status="missing")
     if not _is_archived(issue):
         return DeleteResult(status="invalid_state")
+    clock = _clock(now)
+    cleanup_issue_relations(session, issue, now=clock)
+    cleanup_deleted_issue_hierarchy(session, issue, now=clock)
     session.exec(delete(IssueTag).where(IssueTag.issue_id == issue.id))
     session.exec(
         delete(IssueActivity).where(IssueActivity.issue_id == issue.id)

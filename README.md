@@ -1,6 +1,6 @@
 # Trackr
 
-Issue tracking and analytics web application built with [Reflex](https://reflex.dev). Table and Board issue views, reusable issue tags, and archive/restore while preserving history.
+Issue tracking and analytics web application built with [Reflex](https://reflex.dev). Table and Board issue views, reusable issue tags, issue relationships and subtask tracking, and archive/restore while preserving history.
 
 ## Requirements
 
@@ -66,7 +66,7 @@ uv run --env-file .env python -m trackr.migrate_sqlite_to_postgres
 uv run --env-file .env reflex run
 ```
 
-The copy script reads `trackr.db` and writes into PostgreSQL. It copies issues, tags, and issue-tag links. It refuses to run if the destination already has issue or tag rows. It preserves IDs and resets the PostgreSQL issue and tag ID sequences.
+The copy script reads `trackr.db` and writes into PostgreSQL. It copies issues, tags, issue-tag links, and relations using a two-pass copy for parent links. It refuses to run if the destination already has issue or tag rows. It preserves IDs and resets the PostgreSQL issue, tag, and relation ID sequences.
 
 A backup of the SQLite file is kept as `trackr.db.backup`.
 

@@ -16,7 +16,7 @@ _CAPTURED_APP_DATABASE_URL = os.environ.pop("DATABASE_URL", None)
 
 from trackr.demo_data import materialize  # noqa: E402
 from trackr.demo_seed import seed_into_session  # noqa: E402
-from trackr.models import Issue, IssueActivity, IssueTag, Tag  # noqa: F401, E402
+from trackr.models import Issue, IssueActivity, IssueRelation, IssueTag, Tag  # noqa: F401, E402
 
 
 def _application_database_url() -> str | None:

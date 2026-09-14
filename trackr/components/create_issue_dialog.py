@@ -40,8 +40,16 @@ def create_issue_dialog() -> rx.Component:
     """Controlled dialog containing the create-issue form."""
     return rx.dialog.root(
         rx.dialog.content(
-            rx.dialog.title("New Issue"),
-            rx.dialog.description("Add a tracked issue. Required fields are marked."),
+            rx.dialog.title(
+                rx.cond(AppState.creating_subtask, "New Subtask", "New Issue")
+            ),
+            rx.dialog.description(
+                rx.cond(
+                    AppState.creating_subtask,
+                    "Add a subtask of the current issue. Required fields are marked.",
+                    "Add a tracked issue. Required fields are marked.",
+                )
+            ),
             rx.form(
                 rx.vstack(
                     rx.cond(
@@ -131,7 +139,11 @@ def create_issue_dialog() -> rx.Component:
                             rx.cond(
                                 AppState.is_creating_issue,
                                 "Creating...",
-                                "Create Issue",
+                                rx.cond(
+                                    AppState.creating_subtask,
+                                    "Create Subtask",
+                                    "Create Issue",
+                                ),
                             ),
                             type="submit",
                             variant="solid",

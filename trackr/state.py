@@ -41,11 +41,18 @@ from trackr.analytics import (
 from trackr.constants import (
     DEFAULT_CATEGORY,
     DEFAULT_PRIORITY,
+    DEFAULT_RELATION_TYPE,
     DEFAULT_SCOPE,
     DEFAULT_SORT,
     DEFAULT_STATUS,
     FILTER_ALL,
     MAX_TAGS_PER_ISSUE,
+    RELATION_DISPLAY_BLOCKED_BY,
+    RELATION_DISPLAY_BLOCKS,
+    RELATION_DISPLAY_DUPLICATED_BY,
+    RELATION_DISPLAY_DUPLICATES,
+    RELATION_DISPLAY_RELATES_TO,
+    RELATION_SELECT_PLACEHOLDER,
     SCOPE_ARCHIVED,
     STATUSES,
     TAG_SELECT_PLACEHOLDER,
@@ -66,6 +73,13 @@ from trackr.issue_csv import issues_csv
 from trackr.issue_search import description_match_parts, split_match
 from trackr.models import Issue, IssueActivity, Tag, utc_now
 from trackr.queries.issues import filtered_issue_statement, scope_exists_statement
+from trackr.queries.relations import RelatedIssueRow, relations_for_issue
+from trackr.queries.subtasks import (
+    SubtaskRow,
+    parent_for_issue,
+    subtask_progress,
+    subtasks_for_issue,
+)
 from trackr.queries.tags import list_tags, tags_by_issue_ids
 from trackr.services.issues import (
     archive_issue as persist_archive_issue,
@@ -75,6 +89,16 @@ from trackr.services.issues import (
     update_issue as persist_update_issue,
     update_issue_status as persist_update_issue_status,
     validate_issue_form,
+)
+from trackr.services.relations import (
+    create_issue_relation as persist_create_relation,
+    remove_issue_relation as persist_remove_relation,
+)
+from trackr.services.subtasks import (
+    parent_change_candidates,
+    relation_target_candidates,
+    set_issue_parent as persist_set_parent,
+    subtask_link_candidates,
 )
 from trackr.services.tags import create_or_get_tag, set_issue_tags
 
@@ -128,6 +152,14 @@ class IssueFormData(TypedDict):
     assignee: str
 
 
+class IssueOption(TypedDict):
+    """Selectable Issue for relation and subtask dialogs."""
+
+    id: int
+    label: str
+    status: str
+
+
 def _format_date(value: datetime | None) -> str:
     if not value:
         return ""
@@ -141,6 +173,33 @@ def _format_datetime(value: datetime | None) -> str:
         return "—"
     hour12 = value.hour % 12 or 12
     return f"{value.day} {value.strftime('%b %Y')}, {hour12}:{value.strftime('%M %p')}"
+
+
+def _issue_options(issues: list[Issue]) -> list[IssueOption]:
+    return [
+        {
+            "id": issue.id or 0,
+            "label": f"#{issue.id} — {issue.title}",
+            "status": issue.status,
+        }
+        for issue in issues
+        if issue.id is not None
+    ]
+
+
+def _split_relation_groups(
+    rows: list[RelatedIssueRow],
+) -> dict[str, list[RelatedIssueRow]]:
+    grouped = {
+        RELATION_DISPLAY_BLOCKS: [],
+        RELATION_DISPLAY_BLOCKED_BY: [],
+        RELATION_DISPLAY_RELATES_TO: [],
+        RELATION_DISPLAY_DUPLICATES: [],
+        RELATION_DISPLAY_DUPLICATED_BY: [],
+    }
+    for row in rows:
+        grouped.setdefault(row["group"], []).append(row)
+    return grouped
 
 
 def _tag_chips(tags: list[Tag]) -> list[TagChip]:
@@ -289,6 +348,39 @@ class AppState(rx.State):
     detail_loading: bool = True
     detail_activity: list[ActivityRow] = []
     detail_insight: str = ""
+    detail_parent_id: int | None = None
+    detail_parent_title: str = ""
+    detail_parent_archived: bool = False
+    detail_subtasks: list[SubtaskRow] = []
+    detail_subtask_summary: str = ""
+    detail_rel_blocks: list[RelatedIssueRow] = []
+    detail_rel_blocked_by: list[RelatedIssueRow] = []
+    detail_rel_relates_to: list[RelatedIssueRow] = []
+    detail_rel_duplicates: list[RelatedIssueRow] = []
+    detail_rel_duplicated_by: list[RelatedIssueRow] = []
+    creating_subtask: bool = False
+    create_parent_issue_id: int | None = None
+    show_add_relation: bool = False
+    relation_type_draft: str = DEFAULT_RELATION_TYPE
+    relation_target_id: int | None = None
+    relation_target_label: str = RELATION_SELECT_PLACEHOLDER
+    relation_candidates: list[IssueOption] = []
+    relation_error: str = ""
+    is_saving_relation: bool = False
+    show_link_subtask: bool = False
+    link_subtask_id: int | None = None
+    link_subtask_label: str = RELATION_SELECT_PLACEHOLDER
+    link_subtask_candidates: list[IssueOption] = []
+    link_subtask_error: str = ""
+    is_linking_subtask: bool = False
+    show_change_parent: bool = False
+    change_parent_id: int | None = None
+    change_parent_label: str = RELATION_SELECT_PLACEHOLDER
+    change_parent_candidates: list[IssueOption] = []
+    change_parent_error: str = ""
+    is_changing_parent: bool = False
+    is_removing_relation: bool = False
+    is_detaching_subtask: bool = False
 
     @rx.var
     def page_title(self) -> str:
@@ -328,6 +420,32 @@ class AppState(rx.State):
         if self.detail_archived:
             return issues_path(IssueFilters(scope_filter=SCOPE_ARCHIVED))
         return "/issues"
+
+    @rx.var
+    def relation_candidate_labels(self) -> list[str]:
+        return self._option_labels(self.relation_candidates)
+
+    @rx.var
+    def link_subtask_labels(self) -> list[str]:
+        return self._option_labels(self.link_subtask_candidates)
+
+    @rx.var
+    def change_parent_labels(self) -> list[str]:
+        return self._option_labels(self.change_parent_candidates)
+
+    @rx.var
+    def detail_has_parent(self) -> bool:
+        return self.detail_parent_id is not None
+
+    @rx.var
+    def detail_has_relations(self) -> bool:
+        return (
+            len(self.detail_rel_blocks) > 0
+            or len(self.detail_rel_blocked_by) > 0
+            or len(self.detail_rel_relates_to) > 0
+            or len(self.detail_rel_duplicates) > 0
+            or len(self.detail_rel_duplicated_by) > 0
+        )
 
     @rx.var
     def active_saved_view(self) -> str:
@@ -623,6 +741,16 @@ class AppState(rx.State):
         self.detail_loading = False
         self.detail_activity = []
         self.detail_insight = ""
+        self.detail_parent_id = None
+        self.detail_parent_title = ""
+        self.detail_parent_archived = False
+        self.detail_subtasks = []
+        self.detail_subtask_summary = ""
+        self.detail_rel_blocks = []
+        self.detail_rel_blocked_by = []
+        self.detail_rel_relates_to = []
+        self.detail_rel_duplicates = []
+        self.detail_rel_duplicated_by = []
 
     def load_issue_detail(self):
         """Load one issue from the database using the dynamic route id."""
@@ -676,6 +804,29 @@ class AppState(rx.State):
                 to_activity_row(row, _format_datetime) for row in records
             ]
             self.detail_insight = issue_insight_text(issue, records, utc_now())
+            parent_row = parent_for_issue(session, issue)
+            if parent_row is None:
+                self.detail_parent_id = None
+                self.detail_parent_title = ""
+                self.detail_parent_archived = False
+            else:
+                self.detail_parent_id = parent_row["id"]
+                self.detail_parent_title = parent_row["title"]
+                self.detail_parent_archived = parent_row["is_archived"]
+            if issue.id is not None:
+                children = subtasks_for_issue(session, issue.id)
+            else:
+                children = []
+            self.detail_subtasks = children
+            self.detail_subtask_summary = subtask_progress(children)["summary"]
+            grouped = _split_relation_groups(
+                relations_for_issue(session, issue_pk)
+            )
+            self.detail_rel_blocks = grouped[RELATION_DISPLAY_BLOCKS]
+            self.detail_rel_blocked_by = grouped[RELATION_DISPLAY_BLOCKED_BY]
+            self.detail_rel_relates_to = grouped[RELATION_DISPLAY_RELATES_TO]
+            self.detail_rel_duplicates = grouped[RELATION_DISPLAY_DUPLICATES]
+            self.detail_rel_duplicated_by = grouped[RELATION_DISPLAY_DUPLICATED_BY]
             self.detail_issue_found = True
             self.detail_loading = False
 
@@ -1030,6 +1181,18 @@ class AppState(rx.State):
 
     def open_create_issue(self):
         """Open the create-issue dialog."""
+        self.creating_subtask = False
+        self.create_parent_issue_id = None
+        self._open_create_dialog()
+
+    def open_create_subtask(self):
+        """Open create-issue as a subtask of the current Detail issue."""
+        if self.detail_issue_id is None or self.detail_archived:
+            return
+        if self.detail_parent_id is not None:
+            return
+        self.creating_subtask = True
+        self.create_parent_issue_id = self.detail_issue_id
         self._open_create_dialog()
 
     def close_create_issue(self):
@@ -1037,6 +1200,8 @@ class AppState(rx.State):
         self.form_error = ""
         self.create_tag_error = ""
         self.show_create_issue = False
+        self.creating_subtask = False
+        self.create_parent_issue_id = None
 
     def set_create_issue_open(self, is_open: bool):
         """Keep dialog state in sync with Escape and outside clicks."""
@@ -1046,6 +1211,8 @@ class AppState(rx.State):
         self.show_create_issue = False
         self.form_error = ""
         self.create_tag_error = ""
+        self.creating_subtask = False
+        self.create_parent_issue_id = None
 
     def set_create_tag_draft(self, value: str):
         self.create_tag_draft = value
@@ -1122,7 +1289,10 @@ class AppState(rx.State):
             with rx.session() as session:
                 try:
                     result = persist_new_issue(
-                        session, cleaned, tag_ids=self.create_tag_ids
+                        session,
+                        cleaned,
+                        tag_ids=self.create_tag_ids,
+                        parent_issue_id=self.create_parent_issue_id,
                     )
                     if result.status == "invalid":
                         session.rollback()
@@ -1139,6 +1309,12 @@ class AppState(rx.State):
             self.create_tag_draft = ""
             self.create_tag_error = ""
             self.show_create_issue = False
+            created_subtask = self.creating_subtask
+            self.creating_subtask = False
+            self.create_parent_issue_id = None
+            if created_subtask:
+                self._reload_detail_quietly()
+                return rx.toast.success("Subtask added.")
             if self.scope_filter == SCOPE_ARCHIVED:
                 return [
                     rx.toast.success("Issue created."),
@@ -1148,6 +1324,302 @@ class AppState(rx.State):
             return rx.toast.success("Issue created.")
         finally:
             self.is_creating_issue = False
+
+    def _option_labels(self, options: list[IssueOption]) -> list[str]:
+        return [RELATION_SELECT_PLACEHOLDER] + [item["label"] for item in options]
+
+    def _id_for_label(
+        self, options: list[IssueOption], label: str
+    ) -> int | None:
+        if label in ("", RELATION_SELECT_PLACEHOLDER):
+            return None
+        for item in options:
+            if item["label"] == label:
+                return item["id"]
+        return None
+
+    def open_add_relation(self):
+        if self.detail_issue_id is None or self.detail_archived:
+            return
+        with rx.session() as session:
+            candidates = _issue_options(
+                relation_target_candidates(session, self.detail_issue_id)
+            )
+        self.relation_candidates = candidates
+        self.relation_type_draft = DEFAULT_RELATION_TYPE
+        self.relation_target_id = None
+        self.relation_target_label = RELATION_SELECT_PLACEHOLDER
+        self.relation_error = ""
+        self.show_add_relation = True
+
+    def close_add_relation(self):
+        self.show_add_relation = False
+        self.relation_error = ""
+
+    def set_add_relation_open(self, is_open: bool):
+        if is_open:
+            self.open_add_relation()
+            return
+        self.show_add_relation = False
+        self.relation_error = ""
+
+    def set_relation_type_draft(self, value: str):
+        self.relation_type_draft = value
+        self.relation_error = ""
+
+    def set_relation_target_label(self, label: str):
+        self.relation_target_label = label
+        self.relation_target_id = self._id_for_label(self.relation_candidates, label)
+        self.relation_error = ""
+
+    def save_relation(self):
+        if self.is_saving_relation:
+            return
+        if self.detail_issue_id is None:
+            return rx.toast.error("That issue no longer exists.")
+        if self.relation_target_id is None:
+            self.relation_error = "Select an issue."
+            return
+        self.is_saving_relation = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_create_relation(
+                        session,
+                        self.detail_issue_id,
+                        self.relation_target_id,
+                        self.relation_type_draft,
+                    )
+                    if result.status == "created":
+                        session.commit()
+                    elif result.status == "unchanged":
+                        session.rollback()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to create relation")
+                    return rx.toast.error("Unable to add relation.")
+            if result.status == "missing":
+                self.relation_error = "That issue no longer exists."
+                return
+            if result.status == "invalid_state":
+                self.relation_error = "Archived issues cannot be related."
+                return
+            if result.status == "invalid":
+                self.relation_error = result.error or "Unable to add relation."
+                return
+            self.show_add_relation = False
+            self._reload_detail_quietly()
+            if result.status == "unchanged":
+                return rx.toast.success("Relation added.")
+            return rx.toast.success("Relation added.")
+        finally:
+            self.is_saving_relation = False
+
+    def remove_relation(self, relation_id: int):
+        if self.is_removing_relation or self.detail_archived:
+            return
+        self.is_removing_relation = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_remove_relation(session, relation_id)
+                    if result.status == "removed":
+                        session.commit()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to remove relation")
+                    return rx.toast.error("Unable to remove relation.")
+            self._reload_detail_quietly()
+            if result.status == "missing":
+                return rx.toast.error("That relation no longer exists.")
+            if result.status == "invalid_state":
+                return rx.toast.error("Archived issues cannot be related.")
+            return rx.toast.success("Relation removed.")
+        finally:
+            self.is_removing_relation = False
+
+    def open_link_subtask(self):
+        if self.detail_issue_id is None or self.detail_archived:
+            return
+        if self.detail_parent_id is not None:
+            return
+        with rx.session() as session:
+            candidates = _issue_options(
+                subtask_link_candidates(session, self.detail_issue_id)
+            )
+        self.link_subtask_candidates = candidates
+        self.link_subtask_id = None
+        self.link_subtask_label = RELATION_SELECT_PLACEHOLDER
+        self.link_subtask_error = ""
+        self.show_link_subtask = True
+
+    def close_link_subtask(self):
+        self.show_link_subtask = False
+        self.link_subtask_error = ""
+
+    def set_link_subtask_open(self, is_open: bool):
+        if is_open:
+            self.open_link_subtask()
+            return
+        self.show_link_subtask = False
+        self.link_subtask_error = ""
+
+    def set_link_subtask_label(self, label: str):
+        self.link_subtask_label = label
+        self.link_subtask_id = self._id_for_label(self.link_subtask_candidates, label)
+        self.link_subtask_error = ""
+
+    def save_link_subtask(self):
+        if self.is_linking_subtask:
+            return
+        if self.detail_issue_id is None:
+            return rx.toast.error("That issue no longer exists.")
+        if self.link_subtask_id is None:
+            self.link_subtask_error = "Select an issue."
+            return
+        self.is_linking_subtask = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_set_parent(
+                        session, self.link_subtask_id, self.detail_issue_id
+                    )
+                    if result.status == "updated":
+                        session.commit()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to link subtask")
+                    return rx.toast.error("Unable to add subtask.")
+            if result.status == "missing":
+                self.link_subtask_error = "That issue no longer exists."
+                return
+            if result.status == "invalid_state":
+                self.link_subtask_error = "Archived issues cannot be linked."
+                return
+            if result.status == "invalid":
+                self.link_subtask_error = result.error or "Unable to add subtask."
+                return
+            if result.status == "unchanged":
+                self.show_link_subtask = False
+                self._reload_detail_quietly()
+                return rx.toast.success("Subtask added.")
+            self.show_link_subtask = False
+            self._reload_detail_quietly()
+            return rx.toast.success("Subtask added.")
+        finally:
+            self.is_linking_subtask = False
+
+    def detach_subtask(self, child_id: int):
+        if self.is_detaching_subtask or self.detail_archived:
+            return
+        self.is_detaching_subtask = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_set_parent(session, child_id, None)
+                    if result.status == "updated":
+                        session.commit()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to detach subtask")
+                    return rx.toast.error("Unable to remove subtask.")
+            self._reload_detail_quietly()
+            if result.status == "missing":
+                return rx.toast.error("That issue no longer exists.")
+            if result.status == "invalid_state":
+                return rx.toast.error("Archived issues cannot be changed.")
+            return rx.toast.success("Subtask removed.")
+        finally:
+            self.is_detaching_subtask = False
+
+    def remove_from_parent(self):
+        if self.detail_issue_id is None:
+            return
+        return self.detach_subtask(self.detail_issue_id)
+
+    def open_change_parent(self):
+        if self.detail_issue_id is None or self.detail_archived:
+            return
+        if self.detail_parent_id is None:
+            return
+        with rx.session() as session:
+            candidates = _issue_options(
+                parent_change_candidates(session, self.detail_issue_id)
+            )
+        self.change_parent_candidates = candidates
+        self.change_parent_id = None
+        self.change_parent_label = RELATION_SELECT_PLACEHOLDER
+        self.change_parent_error = ""
+        self.show_change_parent = True
+
+    def close_change_parent(self):
+        self.show_change_parent = False
+        self.change_parent_error = ""
+
+    def set_change_parent_open(self, is_open: bool):
+        if is_open:
+            self.open_change_parent()
+            return
+        self.show_change_parent = False
+        self.change_parent_error = ""
+
+    def set_change_parent_label(self, label: str):
+        self.change_parent_label = label
+        self.change_parent_id = self._id_for_label(
+            self.change_parent_candidates, label
+        )
+        self.change_parent_error = ""
+
+    def save_change_parent(self):
+        if self.is_changing_parent:
+            return
+        if self.detail_issue_id is None:
+            return rx.toast.error("That issue no longer exists.")
+        if self.change_parent_id is None:
+            self.change_parent_error = "Select a parent issue."
+            return
+        self.is_changing_parent = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_set_parent(
+                        session, self.detail_issue_id, self.change_parent_id
+                    )
+                    if result.status == "updated":
+                        session.commit()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to change parent")
+                    return rx.toast.error("Unable to change parent.")
+            if result.status == "missing":
+                self.change_parent_error = "That issue no longer exists."
+                return
+            if result.status == "invalid_state":
+                self.change_parent_error = "Archived issues cannot be changed."
+                return
+            if result.status == "invalid":
+                self.change_parent_error = result.error or "Unable to change parent."
+                return
+            self.show_change_parent = False
+            self._reload_detail_quietly()
+            return rx.toast.success("Parent changed.")
+        finally:
+            self.is_changing_parent = False
 
     def open_edit_issue(self, issue_id: int | None):
         """Load an issue from the database into the edit dialog."""
