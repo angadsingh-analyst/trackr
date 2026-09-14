@@ -7,9 +7,11 @@ from datetime import datetime
 from typing import TypedDict
 
 from trackr.constants import (
+    ACTIVITY_ARCHIVED,
     ACTIVITY_CREATED,
     ACTIVITY_FIELD_CHANGED,
     ACTIVITY_FIELD_LABELS,
+    ACTIVITY_RESTORED,
     TRACKABLE_FIELDS,
 )
 from trackr.models import Issue, IssueActivity
@@ -75,6 +77,16 @@ def to_activity_row(
     field_label = ACTIVITY_FIELD_LABELS.get(field_name, field_name)
     if row.event_type == ACTIVITY_CREATED:
         summary = "Issue created"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_ARCHIVED:
+        summary = "Issue archived"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_RESTORED:
+        summary = "Issue restored"
         show_values = False
         old_display = ""
         new_display = ""

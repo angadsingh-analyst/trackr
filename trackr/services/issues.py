@@ -11,8 +11,10 @@ from sqlmodel import Session
 
 from trackr.activity import changed_fields
 from trackr.constants import (
+    ACTIVITY_ARCHIVED,
     ACTIVITY_CREATED,
     ACTIVITY_FIELD_CHANGED,
+    ACTIVITY_RESTORED,
     CATEGORIES,
     DEFAULT_CATEGORY,
     DEFAULT_PRIORITY,
@@ -33,18 +35,34 @@ class CreateResult:
 
 @dataclass(frozen=True)
 class UpdateResult:
-    status: Literal["updated", "unchanged", "missing", "invalid"]
+    status: Literal["updated", "unchanged", "missing", "invalid", "invalid_state"]
     issue: Issue | None = None
     error: str | None = None
 
 
 @dataclass(frozen=True)
 class DeleteResult:
-    status: Literal["deleted", "missing"]
+    status: Literal["deleted", "missing", "invalid_state"]
+
+
+@dataclass(frozen=True)
+class ArchiveResult:
+    status: Literal["archived", "unchanged", "missing"]
+    issue: Issue | None = None
+
+
+@dataclass(frozen=True)
+class RestoreResult:
+    status: Literal["restored", "unchanged", "missing"]
+    issue: Issue | None = None
 
 
 def _clock(now: datetime | None) -> datetime:
     return now if now is not None else utc_now()
+
+
+def _is_archived(issue: Issue) -> bool:
+    return issue.archived_at is not None
 
 
 def _choice_or_default(
@@ -134,6 +152,7 @@ def create_issue(
         created_at=clock,
         updated_at=clock,
         resolved_at=clock if cleaned["status"] == "Resolved" else None,
+        archived_at=None,
     )
     session.add(issue)
     session.flush()
@@ -163,6 +182,8 @@ def update_issue(
     issue = session.get(Issue, issue_id)
     if issue is None:
         return UpdateResult(status="missing")
+    if _is_archived(issue):
+        return UpdateResult(status="invalid_state", issue=issue)
 
     changes = changed_fields(issue, cleaned)
     if not changes:
@@ -209,6 +230,8 @@ def update_issue_status(
     issue = session.get(Issue, issue_id)
     if issue is None:
         return UpdateResult(status="missing")
+    if _is_archived(issue):
+        return UpdateResult(status="invalid_state", issue=issue)
 
     previous_status = issue.status
     if new_status == previous_status:
@@ -234,13 +257,71 @@ def update_issue_status(
 
 
 def delete_issue(session: Session, issue_id: int) -> DeleteResult:
-    """Delete activity rows then the issue. Does not commit."""
+    """Permanently delete an archived issue and its activity. Does not commit."""
     issue = session.get(Issue, issue_id)
     if issue is None:
         return DeleteResult(status="missing")
+    if not _is_archived(issue):
+        return DeleteResult(status="invalid_state")
     session.exec(
         delete(IssueActivity).where(IssueActivity.issue_id == issue.id)
     )
     session.delete(issue)
     session.flush()
     return DeleteResult(status="deleted")
+
+
+def archive_issue(
+    session: Session,
+    issue_id: int,
+    *,
+    now: datetime | None = None,
+) -> ArchiveResult:
+    """Mark an active issue archived. Does not commit."""
+    issue = session.get(Issue, issue_id)
+    if issue is None:
+        return ArchiveResult(status="missing")
+    if _is_archived(issue):
+        return ArchiveResult(status="unchanged", issue=issue)
+
+    clock = _clock(now)
+    issue.archived_at = clock
+    issue.updated_at = clock
+    session.add(issue)
+    session.add(
+        IssueActivity(
+            issue_id=issue.id,
+            event_type=ACTIVITY_ARCHIVED,
+            created_at=clock,
+        )
+    )
+    session.flush()
+    return ArchiveResult(status="archived", issue=issue)
+
+
+def restore_issue(
+    session: Session,
+    issue_id: int,
+    *,
+    now: datetime | None = None,
+) -> RestoreResult:
+    """Clear archived_at on an archived issue. Does not commit."""
+    issue = session.get(Issue, issue_id)
+    if issue is None:
+        return RestoreResult(status="missing")
+    if not _is_archived(issue):
+        return RestoreResult(status="unchanged", issue=issue)
+
+    clock = _clock(now)
+    issue.archived_at = None
+    issue.updated_at = clock
+    session.add(issue)
+    session.add(
+        IssueActivity(
+            issue_id=issue.id,
+            event_type=ACTIVITY_RESTORED,
+            created_at=clock,
+        )
+    )
+    session.flush()
+    return RestoreResult(status="restored", issue=issue)

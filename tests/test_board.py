@@ -40,6 +40,12 @@ def test_partition_skips_hidden_columns_and_unknown_status():
     assert "Resolved" not in groups
 
 
-def test_partition_empty_rows():
-    groups = partition_issue_rows([], visible_board_columns("Resolved"))
-    assert groups == {"Resolved": []}
+def test_partition_archived_rows_keep_status_columns():
+    rows = [
+        {"id": 29, "status": "Resolved", "is_archived": True},
+        {"id": 30, "status": "Open", "is_archived": True},
+    ]
+    groups = partition_issue_rows(rows, visible_board_columns(FILTER_ALL))
+    assert [row["id"] for row in groups["Open"]] == [30]
+    assert groups["In Progress"] == []
+    assert [row["id"] for row in groups["Resolved"]] == [29]

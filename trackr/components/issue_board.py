@@ -112,11 +112,50 @@ def _board_card(issue: IssueRow) -> rx.Component:
                 size="1",
                 style={"color": styles.TEXT_MUTED},
             ),
-            _move_menu(issue),
+            rx.cond(
+                issue["is_archived"],
+                rx.button(
+                    "Restore",
+                    size="1",
+                    variant="outline",
+                    on_click=AppState.restore_issue(issue["id"]),
+                    disabled=AppState.is_restoring_issue,
+                    custom_attrs={
+                        "aria-label": "Restore issue " + issue["id"].to_string(),
+                    },
+                    style=styles.TABLE_EDIT_BUTTON,
+                ),
+                rx.hstack(
+                    _move_menu(issue),
+                    rx.button(
+                        "Archive",
+                        size="1",
+                        variant="outline",
+                        on_click=AppState.open_archive_issue(
+                            issue["id"], issue["title"]
+                        ),
+                        custom_attrs={
+                            "aria-label": "Archive issue " + issue["id"].to_string(),
+                        },
+                        style=styles.TABLE_EDIT_BUTTON,
+                    ),
+                    spacing="2",
+                    align="center",
+                ),
+            ),
             justify="between",
             align="center",
             width="100%",
             gap="2",
+        ),
+        rx.cond(
+            issue["is_archived"],
+            rx.text(
+                "Archived",
+                size="1",
+                weight="medium",
+                style={"color": styles.TEXT_MUTED},
+            ),
         ),
         _title_block(issue),
         rx.flex(

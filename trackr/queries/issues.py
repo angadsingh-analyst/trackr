@@ -9,9 +9,28 @@ from trackr.constants import (
     FILTER_UNASSIGNED,
     FILTER_UNRESOLVED,
     PRIORITY_SORT_ORDER,
+    SCOPE_ACTIVE,
+    SCOPE_ARCHIVED,
 )
 from trackr.issue_search import search_match_clause, search_relevance_clause
 from trackr.models import Issue
+
+
+def issue_scope_clause(scope_filter: str):
+    """Active: archived_at IS NULL. Archived: archived_at IS NOT NULL."""
+    if scope_filter == SCOPE_ARCHIVED:
+        return Issue.archived_at.is_not(None)
+    return Issue.archived_at.is_(None)
+
+
+def active_issue_clause():
+    """Current-workspace rows. Historical analytics must not use this."""
+    return issue_scope_clause(SCOPE_ACTIVE)
+
+
+def scope_exists_statement(scope_filter: str):
+    """Existence check for the current archive scope, ignoring other filters."""
+    return select(Issue.id).where(issue_scope_clause(scope_filter)).limit(1)
 
 
 def filtered_issue_statement(
@@ -21,9 +40,10 @@ def filtered_issue_statement(
     category_filter: str,
     assignee_filter: str,
     sort_option: str,
+    scope_filter: str = SCOPE_ACTIVE,
 ):
     """Build a parameterized Issue query from filter state. No I/O."""
-    statement = select(Issue)
+    statement = select(Issue).where(issue_scope_clause(scope_filter))
     query = search_query.strip()
     if query:
         match = search_match_clause(Issue.title, Issue.description, query)

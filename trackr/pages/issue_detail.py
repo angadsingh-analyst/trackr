@@ -3,6 +3,7 @@
 import reflex as rx
 
 from trackr import styles
+from trackr.components.archive_issue_dialog import archive_issue_dialog
 from trackr.components.activity_list import activity_list
 from trackr.components.badge import category_badge, priority_badge, status_badge
 from trackr.components.delete_issue_dialog import delete_issue_dialog
@@ -17,7 +18,7 @@ def _breadcrumb() -> rx.Component:
     return rx.hstack(
         rx.link(
             "Issues",
-            href="/issues",
+            href=AppState.detail_issues_href,
             size="1",
             underline="none",
             style=styles.LINK,
@@ -62,50 +63,85 @@ def _found_content() -> rx.Component:
                     priority_badge(AppState.detail_priority),
                     status_badge(AppState.detail_status),
                     category_badge(AppState.detail_category),
+                    rx.cond(
+                        AppState.detail_archived,
+                        rx.text(
+                            "Archived",
+                            size="1",
+                            weight="medium",
+                            style={"color": styles.TEXT_MUTED},
+                        ),
+                    ),
                     spacing="2",
                     wrap="wrap",
                 ),
-                rx.hstack(
-                    rx.cond(
-                        AppState.is_updating_status,
-                        rx.spinner(size="1"),
-                    ),
-                    rx.text(
-                        "Status",
-                        size="1",
-                        style={"color": styles.TEXT_MUTED},
-                    ),
-                    rx.select(
-                        list(STATUSES),
-                        value=AppState.detail_status,
-                        on_change=AppState.update_issue_status,
-                        disabled=AppState.is_updating_status,
-                        position="popper",
-                        size="2",
-                        variant="classic",
-                        custom_attrs={"aria-label": "Status"},
-                        style={**styles.FILTER_CONTROL, "minWidth": "10rem"},
-                    ),
-                    rx.button(
-                        "Edit Issue",
-                        variant="outline",
-                        size="2",
-                        on_click=AppState.open_edit_issue(AppState.detail_issue_id),
-                        style=styles.SECONDARY_BUTTON,
-                    ),
-                    rx.button(
-                        "Delete Issue",
-                        variant="outline",
-                        size="2",
-                        on_click=AppState.open_delete_issue(
-                            AppState.detail_issue_id,
-                            AppState.detail_title,
+                rx.cond(
+                    AppState.detail_archived,
+                    rx.hstack(
+                        rx.button(
+                            "Restore",
+                            variant="outline",
+                            size="2",
+                            on_click=AppState.restore_issue(AppState.detail_issue_id),
+                            disabled=AppState.is_restoring_issue,
+                            style=styles.SECONDARY_BUTTON,
                         ),
-                        style=styles.DESTRUCTIVE_OUTLINE_BUTTON,
+                        rx.button(
+                            "Permanently Delete",
+                            variant="outline",
+                            size="2",
+                            on_click=AppState.open_delete_issue(
+                                AppState.detail_issue_id,
+                                AppState.detail_title,
+                            ),
+                            style=styles.DESTRUCTIVE_OUTLINE_BUTTON,
+                        ),
+                        spacing="2",
+                        align="center",
+                        wrap="wrap",
                     ),
-                    spacing="2",
-                    align="center",
-                    wrap="wrap",
+                    rx.hstack(
+                        rx.cond(
+                            AppState.is_updating_status,
+                            rx.spinner(size="1"),
+                        ),
+                        rx.text(
+                            "Status",
+                            size="1",
+                            style={"color": styles.TEXT_MUTED},
+                        ),
+                        rx.select(
+                            list(STATUSES),
+                            value=AppState.detail_status,
+                            on_change=AppState.update_issue_status,
+                            disabled=AppState.is_updating_status,
+                            position="popper",
+                            size="2",
+                            variant="classic",
+                            custom_attrs={"aria-label": "Status"},
+                            style={**styles.FILTER_CONTROL, "minWidth": "10rem"},
+                        ),
+                        rx.button(
+                            "Edit Issue",
+                            variant="outline",
+                            size="2",
+                            on_click=AppState.open_edit_issue(AppState.detail_issue_id),
+                            style=styles.SECONDARY_BUTTON,
+                        ),
+                        rx.button(
+                            "Archive",
+                            variant="outline",
+                            size="2",
+                            on_click=AppState.open_archive_issue(
+                                AppState.detail_issue_id,
+                                AppState.detail_title,
+                            ),
+                            style=styles.SECONDARY_BUTTON,
+                        ),
+                        spacing="2",
+                        align="center",
+                        wrap="wrap",
+                    ),
                 ),
                 justify="between",
                 align="center",
@@ -162,6 +198,13 @@ def _found_content() -> rx.Component:
                 _detail_row("Created", AppState.detail_created_at),
                 _detail_row("Last Updated", AppState.detail_updated_at),
                 _detail_row("Resolved", AppState.detail_resolved_at),
+                rx.cond(
+                    AppState.detail_archived,
+                    _detail_row(
+                        "Archived on",
+                        AppState.detail_archived_at,
+                    ),
+                ),
                 columns=rx.breakpoints(initial="1", sm="2", lg="3"),
                 spacing="4",
                 width="100%",
@@ -214,6 +257,7 @@ def issue_detail() -> rx.Component:
     """Show one issue loaded from the database by route id."""
     return rx.box(
         edit_issue_dialog(),
+        archive_issue_dialog(),
         delete_issue_dialog(),
         rx.cond(
             AppState.detail_loading,

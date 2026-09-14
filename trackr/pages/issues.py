@@ -4,6 +4,7 @@ import reflex as rx
 
 from trackr import styles
 from trackr.components.badge import priority_badge, status_badge
+from trackr.components.archive_issue_dialog import archive_issue_dialog
 from trackr.components.create_issue_dialog import create_issue_dialog
 from trackr.components.delete_issue_dialog import delete_issue_dialog
 from trackr.components.edit_issue_dialog import edit_issue_dialog
@@ -91,22 +92,45 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
             rx.text(issue["created_at"], size="1", style={"color": styles.TEXT_MUTED})
         ),
         rx.table.cell(
-            rx.hstack(
-                rx.button(
-                    "Edit",
-                    size="1",
-                    variant="outline",
-                    on_click=AppState.open_edit_issue(issue["id"]),
-                    style=styles.TABLE_EDIT_BUTTON,
+            rx.cond(
+                issue["is_archived"],
+                rx.hstack(
+                    rx.button(
+                        "Restore",
+                        size="1",
+                        variant="outline",
+                        on_click=AppState.restore_issue(issue["id"]),
+                        disabled=AppState.is_restoring_issue,
+                        style=styles.TABLE_EDIT_BUTTON,
+                    ),
+                    rx.button(
+                        "Permanently Delete",
+                        size="1",
+                        variant="outline",
+                        on_click=AppState.open_delete_issue(issue["id"], issue["title"]),
+                        style=styles.TABLE_DELETE_BUTTON,
+                    ),
+                    spacing="2",
                 ),
-                rx.button(
-                    "Delete",
-                    size="1",
-                    variant="outline",
-                    on_click=AppState.open_delete_issue(issue["id"], issue["title"]),
-                    style=styles.TABLE_DELETE_BUTTON,
+                rx.hstack(
+                    rx.button(
+                        "Edit",
+                        size="1",
+                        variant="outline",
+                        on_click=AppState.open_edit_issue(issue["id"]),
+                        style=styles.TABLE_EDIT_BUTTON,
+                    ),
+                    rx.button(
+                        "Archive",
+                        size="1",
+                        variant="outline",
+                        on_click=AppState.open_archive_issue(
+                            issue["id"], issue["title"]
+                        ),
+                        style=styles.TABLE_EDIT_BUTTON,
+                    ),
+                    spacing="2",
                 ),
-                spacing="2",
             )
         ),
         style=styles.LIST_ROW_HOVER,
@@ -197,7 +221,11 @@ def _issues_body() -> rx.Component:
                 AppState.has_issues,
                 rx.box(
                     rx.text(
-                        "No issues match your filters.",
+                        rx.cond(
+                            AppState.is_archived_scope,
+                            "No archived issues match your filters.",
+                            "No issues match your filters.",
+                        ),
                         size="2",
                         style={"color": styles.TEXT_SECONDARY},
                     ),
@@ -220,12 +248,20 @@ def _issues_body() -> rx.Component:
                 ),
                 rx.box(
                     rx.text(
-                        "No issues yet.",
+                        rx.cond(
+                            AppState.is_archived_scope,
+                            "No archived issues",
+                            "No issues yet.",
+                        ),
                         size="2",
                         style={"color": styles.TEXT_SECONDARY},
                     ),
                     rx.text(
-                        "Create your first issue to get started.",
+                        rx.cond(
+                            AppState.is_archived_scope,
+                            "Archived issues will appear here and can be restored later.",
+                            "Create your first issue to get started.",
+                        ),
                         size="2",
                         class_name="mt-2",
                         style={"color": styles.TEXT_MUTED},
@@ -287,6 +323,7 @@ def issues() -> rx.Component:
         ),
         create_issue_dialog(),
         edit_issue_dialog(),
+        archive_issue_dialog(),
         delete_issue_dialog(),
         rx.cond(
             AppState.issues_loaded,

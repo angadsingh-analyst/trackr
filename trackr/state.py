@@ -41,9 +41,11 @@ from trackr.analytics import (
 from trackr.constants import (
     DEFAULT_CATEGORY,
     DEFAULT_PRIORITY,
+    DEFAULT_SCOPE,
     DEFAULT_SORT,
     DEFAULT_STATUS,
     FILTER_ALL,
+    SCOPE_ARCHIVED,
     STATUSES,
 )
 from trackr.board import partition_issue_rows, visible_board_columns
@@ -59,10 +61,12 @@ from trackr.issues_filters import (
 from trackr.issue_csv import issues_csv
 from trackr.issue_search import description_match_parts, split_match
 from trackr.models import Issue, IssueActivity, utc_now
-from trackr.queries.issues import filtered_issue_statement
+from trackr.queries.issues import filtered_issue_statement, scope_exists_statement
 from trackr.services.issues import (
+    archive_issue as persist_archive_issue,
     create_issue as persist_new_issue,
     delete_issue as persist_delete_issue,
+    restore_issue as persist_restore_issue,
     update_issue as persist_update_issue,
     update_issue_status as persist_update_issue_status,
     validate_issue_form,
@@ -92,6 +96,8 @@ class IssueRow(TypedDict):
     excerpt_prefix: str
     excerpt_hit: str
     excerpt_suffix: str
+    is_archived: bool
+    archived_at: str
 
 
 class IssueFormData(TypedDict):
@@ -147,6 +153,8 @@ def _to_issue_row(issue: Issue, search_query: str = "") -> IssueRow:
         "excerpt_prefix": excerpt_prefix,
         "excerpt_hit": excerpt_hit,
         "excerpt_suffix": excerpt_suffix,
+        "is_archived": issue.archived_at is not None,
+        "archived_at": _format_date(issue.archived_at),
     }
 
 
@@ -186,12 +194,16 @@ class AppState(rx.State):
     show_delete_issue: bool = False
     delete_issue_id: int | None = None
     delete_issue_title: str = ""
+    show_archive_issue: bool = False
+    archive_issue_id: int | None = None
+    archive_issue_title: str = ""
     search_query: str = ""
     status_filter: str = FILTER_ALL
     priority_filter: str = FILTER_ALL
     category_filter: str = FILTER_ALL
     assignee_filter: str = FILTER_ALL
     sort_option: str = DEFAULT_SORT
+    scope_filter: str = DEFAULT_SCOPE
     view: str = VIEW_TABLE
     has_issues: bool = False
     issues_loaded: bool = False
@@ -200,6 +212,8 @@ class AppState(rx.State):
     is_creating_issue: bool = False
     is_saving_issue: bool = False
     is_deleting_issue: bool = False
+    is_archiving_issue: bool = False
+    is_restoring_issue: bool = False
     is_updating_status: bool = False
     create_form_key: int = 0
     analytics_total_issues: int = 0
@@ -232,6 +246,8 @@ class AppState(rx.State):
     detail_created_at: str = ""
     detail_updated_at: str = ""
     detail_resolved_at: str = ""
+    detail_archived: bool = False
+    detail_archived_at: str = ""
     detail_issue_found: bool = False
     detail_loading: bool = True
     detail_activity: list[ActivityRow] = []
@@ -264,6 +280,16 @@ class AppState(rx.State):
             or self.assignee_filter != FILTER_ALL
             or self.sort_option != DEFAULT_SORT
         )
+
+    @rx.var
+    def is_archived_scope(self) -> bool:
+        return self.scope_filter == SCOPE_ARCHIVED
+
+    @rx.var
+    def detail_issues_href(self) -> str:
+        if self.detail_archived:
+            return issues_path(IssueFilters(scope_filter=SCOPE_ARCHIVED))
+        return "/issues"
 
     @rx.var
     def active_saved_view(self) -> str:
@@ -448,9 +474,10 @@ class AppState(rx.State):
             )
             recent_records = list(
                 session.exec(
-                    select(Issue).order_by(Issue.created_at.desc()).limit(
-                        RECENT_ISSUE_LIMIT
-                    )
+                    select(Issue)
+                    .where(Issue.archived_at.is_(None))
+                    .order_by(Issue.created_at.desc())
+                    .limit(RECENT_ISSUE_LIMIT)
                 ).all()
             )
             oldest_age = oldest_unresolved_age_days(session, now)
@@ -508,7 +535,9 @@ class AppState(rx.State):
     def load_issues(self):
         """Load filtered and sorted issues for the Issues table."""
         with rx.session() as session:
-            existing_id = session.exec(select(Issue.id).limit(1)).first()
+            existing_id = session.exec(
+                scope_exists_statement(self.scope_filter)
+            ).first()
             statement = filtered_issue_statement(
                 self.search_query,
                 self.status_filter,
@@ -516,6 +545,7 @@ class AppState(rx.State):
                 self.category_filter,
                 self.assignee_filter,
                 self.sort_option,
+                self.scope_filter,
             )
             records = list(session.exec(statement).all())
 
@@ -539,6 +569,8 @@ class AppState(rx.State):
         self.detail_created_at = ""
         self.detail_updated_at = ""
         self.detail_resolved_at = ""
+        self.detail_archived = False
+        self.detail_archived_at = ""
         self.detail_issue_found = False
         self.detail_loading = False
         self.detail_activity = []
@@ -585,6 +617,8 @@ class AppState(rx.State):
             self.detail_created_at = _format_datetime(issue.created_at)
             self.detail_updated_at = _format_datetime(issue.updated_at)
             self.detail_resolved_at = _format_datetime(issue.resolved_at)
+            self.detail_archived = issue.archived_at is not None
+            self.detail_archived_at = _format_date(issue.archived_at)
             self.detail_activity = [
                 to_activity_row(row, _format_datetime) for row in records
             ]
@@ -690,6 +724,7 @@ class AppState(rx.State):
             category_filter=self.category_filter,
             assignee_filter=self.assignee_filter,
             sort_option=self.sort_option,
+            scope_filter=self.scope_filter,
             view=self.view,
         )
 
@@ -700,6 +735,7 @@ class AppState(rx.State):
         self.category_filter = filters.category_filter
         self.assignee_filter = filters.assignee_filter
         self.sort_option = filters.sort_option
+        self.scope_filter = filters.scope_filter
         self.view = filters.view
 
     def _router_issue_filters(self) -> IssueFilters:
@@ -793,6 +829,7 @@ class AppState(rx.State):
                         self.category_filter,
                         self.assignee_filter,
                         self.sort_option,
+                        self.scope_filter,
                     )
                 ).all()
             )
@@ -862,6 +899,11 @@ class AppState(rx.State):
 
             self.form_error = ""
             self.show_create_issue = False
+            if self.scope_filter == SCOPE_ARCHIVED:
+                return [
+                    rx.toast.success("Issue created."),
+                    rx.redirect("/issues"),
+                ]
             self.load_issues()
             return rx.toast.success("Issue created.")
         finally:
@@ -876,6 +918,8 @@ class AppState(rx.State):
 
         if issue is None:
             return rx.toast.error("That issue no longer exists.")
+        if issue.archived_at is not None:
+            return rx.toast.error("Archived issues cannot be edited.")
 
         self.edit_issue_id = issue.id
         self.edit_title = issue.title
@@ -946,7 +990,7 @@ class AppState(rx.State):
                     if result.status == "invalid":
                         self.edit_form_error = result.error or "Unable to save changes."
                         return
-                    if result.status != "missing":
+                    if result.status == "updated":
                         session.commit()
                 except Exception:
                     session.rollback()
@@ -959,6 +1003,12 @@ class AppState(rx.State):
                 self.load_issues()
                 self._reload_detail_quietly()
                 return rx.toast.error("That issue no longer exists.")
+            if result.status == "invalid_state":
+                self.edit_form_error = ""
+                self.show_edit_issue = False
+                self.load_issues()
+                self._reload_detail_quietly()
+                return rx.toast.error("Archived issues cannot be edited.")
 
             edited_id = self.edit_issue_id
             self.edit_form_error = ""
@@ -1014,7 +1064,7 @@ class AppState(rx.State):
             with rx.session() as session:
                 try:
                     result = persist_delete_issue(session, self.delete_issue_id)
-                    if result.status != "missing":
+                    if result.status == "deleted":
                         session.commit()
                 except Exception:
                     session.rollback()
@@ -1029,15 +1079,107 @@ class AppState(rx.State):
                 if on_detail and self.detail_issue_id == deleted_id:
                     self._load_issue_detail(show_loading=False)
                 return rx.toast.error("That issue no longer exists.")
+            if result.status == "invalid_state":
+                if on_detail and self.detail_issue_id == deleted_id:
+                    self._load_issue_detail(show_loading=False)
+                return rx.toast.error("Archive the issue before permanently deleting it.")
             if on_detail and self.detail_issue_id == deleted_id:
                 self._clear_issue_detail()
+                archived_list = issues_path(
+                    IssueFilters(scope_filter=SCOPE_ARCHIVED)
+                )
                 return [
-                    rx.toast.success("Issue deleted."),
-                    rx.redirect("/issues"),
+                    rx.toast.success("Issue permanently deleted."),
+                    rx.redirect(archived_list),
                 ]
-            return rx.toast.success("Issue deleted.")
+            return rx.toast.success("Issue permanently deleted.")
         finally:
             self.is_deleting_issue = False
+
+    def open_archive_issue(self, issue_id: int | None, title: str):
+        """Open the archive confirmation dialog for an issue."""
+        if issue_id is None:
+            return
+        self.archive_issue_id = issue_id
+        self.archive_issue_title = title
+        self.show_archive_issue = True
+
+    def close_archive_issue(self):
+        """Close the archive confirmation dialog."""
+        self.show_archive_issue = False
+        self.archive_issue_id = None
+        self.archive_issue_title = ""
+
+    def set_archive_issue_open(self, is_open: bool):
+        """Keep the archive dialog in sync with Escape and outside clicks."""
+        self.show_archive_issue = is_open
+        if not is_open:
+            self.archive_issue_id = None
+            self.archive_issue_title = ""
+
+    def archive_issue(self):
+        """Archive the selected issue after confirmation."""
+        if self.is_archiving_issue:
+            return
+        if self.archive_issue_id is None:
+            self.show_archive_issue = False
+            return rx.toast.error("That issue no longer exists.")
+
+        self.is_archiving_issue = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_archive_issue(session, self.archive_issue_id)
+                    if result.status == "archived":
+                        session.commit()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to archive issue")
+                    return rx.toast.error("Unable to archive issue.")
+
+            self.show_archive_issue = False
+            self.archive_issue_id = None
+            self.archive_issue_title = ""
+            self.load_issues()
+            self._reload_detail_quietly()
+            if result.status == "missing":
+                return rx.toast.error("That issue no longer exists.")
+            if result.status == "unchanged":
+                return
+            return rx.toast.success("Issue archived.")
+        finally:
+            self.is_archiving_issue = False
+
+    def restore_issue(self, issue_id: int | None):
+        """Restore an archived issue without a confirmation dialog."""
+        if self.is_restoring_issue:
+            return
+        if issue_id is None:
+            return rx.toast.error("That issue no longer exists.")
+
+        self.is_restoring_issue = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_restore_issue(session, issue_id)
+                    if result.status == "restored":
+                        session.commit()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to restore issue")
+                    return rx.toast.error("Unable to restore issue.")
+
+            self.load_issues()
+            self._reload_detail_quietly()
+            if result.status == "missing":
+                return rx.toast.error("That issue no longer exists.")
+            if result.status == "unchanged":
+                return
+            return rx.toast.success("Issue restored.")
+        finally:
+            self.is_restoring_issue = False
 
     def _persist_status_change(self, issue_id: int, new_status: str):
         """Apply a status mutation. Does not reload UI or toast."""
@@ -1067,6 +1209,9 @@ class AppState(rx.State):
                 return rx.toast.error("Unable to update status.")
             if result.status == "invalid":
                 return
+            if result.status == "invalid_state":
+                self.load_issues()
+                return rx.toast.error("Archived issues cannot change status.")
             if result.status == "missing":
                 self.load_issues()
                 return rx.toast.error("That issue no longer exists.")
@@ -1096,6 +1241,9 @@ class AppState(rx.State):
                 return rx.toast.error("Unable to update status.")
             if result.status == "invalid":
                 return
+            if result.status == "invalid_state":
+                self._load_issue_detail(show_loading=False)
+                return rx.toast.error("Archived issues cannot change status.")
             if result.status == "unchanged" and result.issue is not None:
                 self.detail_status = result.issue.status
                 return

@@ -6,15 +6,16 @@ from trackr.constants import (
     FILTER_UNASSIGNED,
     FILTER_UNRESOLVED,
     SAVED_VIEW_FILTERS,
+    SCOPE_ACTIVE,
 )
 from trackr.queries.issues import filtered_issue_statement
 
 
-def _query(session, search, status, priority, category, assignee, sort):
+def _query(session, search, status, priority, category, assignee, sort, scope=SCOPE_ACTIVE):
     rows = list(
         session.exec(
             filtered_issue_statement(
-                search, status, priority, category, assignee, sort
+                search, status, priority, category, assignee, sort, scope
             )
         ).all()
     )
@@ -159,18 +160,27 @@ def test_saved_views(seeded_session):
         "Unassigned": 4,
         "Recently Updated": 28,
         "Resolved": 10,
+        "Archived": 2,
     }
     for name, filters in SAVED_VIEW_FILTERS.items():
-        search, status, priority, category, assignee, sort = filters
+        search, status, priority, category, assignee, sort, scope = filters
         ids, rows = _query(
-            seeded_session, search, status, priority, category, assignee, sort
+            seeded_session, search, status, priority, category, assignee, sort, scope
         )
         assert len(ids) == expected_counts[name], name
         if name == "Critical":
             assert all(
                 row.priority == "Critical" and row.status != "Resolved" for row in rows
             )
+            assert all(row.archived_at is None for row in rows)
         if name == "Unassigned":
             assert all(not row.assignee and row.status != "Resolved" for row in rows)
+            assert all(row.archived_at is None for row in rows)
         if name == "Resolved":
             assert all(row.status == "Resolved" for row in rows)
+            assert all(row.archived_at is None for row in rows)
+        if name == "All":
+            assert all(row.archived_at is None for row in rows)
+        if name == "Archived":
+            assert all(row.archived_at is not None for row in rows)
+            assert {row.id for row in rows} == {29, 30}

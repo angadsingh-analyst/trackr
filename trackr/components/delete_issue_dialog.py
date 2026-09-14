@@ -1,4 +1,4 @@
-"""Confirmation dialog for deleting an issue."""
+"""Confirmation dialog for permanently deleting an archived issue."""
 
 import reflex as rx
 
@@ -7,25 +7,19 @@ from trackr.state import AppState
 
 
 def delete_issue_dialog() -> rx.Component:
-    """Ask for confirmation before deleting an issue."""
+    """Ask for confirmation before permanently deleting an archived issue."""
     return rx.dialog.root(
         rx.dialog.content(
-            rx.dialog.title(
-                "Delete issue #",
-                AppState.delete_issue_id.to_string(),
-                "?",
-            ),
+            rx.dialog.title("Permanently delete issue?"),
             rx.vstack(
                 rx.text(
-                    '"',
-                    AppState.delete_issue_title,
-                    '" will be permanently deleted.',
+                    "This permanently removes the issue and its activity history.",
                     size="2",
                     class_name="break-words",
                     style={"color": styles.TEXT_SECONDARY},
                 ),
                 rx.text(
-                    "This action cannot be undone.",
+                    "This cannot be undone.",
                     size="2",
                     style={"color": styles.TEXT_MUTED},
                 ),
@@ -45,7 +39,7 @@ def delete_issue_dialog() -> rx.Component:
                         rx.cond(
                             AppState.is_deleting_issue,
                             "Deleting...",
-                            "Delete Issue",
+                            "Permanently Delete",
                         ),
                         type="button",
                         variant="solid",

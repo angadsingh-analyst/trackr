@@ -4,7 +4,7 @@ import reflex as rx
 
 from trackr import styles
 from trackr.activity import ActivityRow
-from trackr.constants import ACTIVITY_CREATED
+from trackr.constants import ACTIVITY_ARCHIVED, ACTIVITY_CREATED, ACTIVITY_RESTORED
 from trackr.state import AppState
 
 
@@ -13,32 +13,40 @@ def _dot_color(row: ActivityRow):
         row["event_type"] == ACTIVITY_CREATED,
         styles.ACCENT,
         rx.cond(
-            row["field_name"] == "status",
+            row["event_type"] == ACTIVITY_ARCHIVED,
+            styles.TEXT_MUTED,
             rx.cond(
-                row["new_value"] == "Open",
-                styles.STATUS_OPEN_FG,
+                row["event_type"] == ACTIVITY_RESTORED,
+                styles.TEXT_MUTED,
                 rx.cond(
-                    row["new_value"] == "In Progress",
-                    styles.STATUS_IN_PROGRESS_FG,
+                    row["field_name"] == "status",
                     rx.cond(
-                        row["new_value"] == "Resolved",
-                        styles.STATUS_RESOLVED_FG,
+                        row["new_value"] == "Open",
+                        styles.STATUS_OPEN_FG,
+                        rx.cond(
+                            row["new_value"] == "In Progress",
+                            styles.STATUS_IN_PROGRESS_FG,
+                            rx.cond(
+                                row["new_value"] == "Resolved",
+                                styles.STATUS_RESOLVED_FG,
+                                styles.TEXT_SECONDARY,
+                            ),
+                        ),
+                    ),
+                    rx.cond(
+                        row["field_name"] == "priority",
+                        rx.cond(
+                            row["new_value"] == "Critical",
+                            styles.PRIORITY_CRITICAL_FG,
+                            rx.cond(
+                                row["new_value"] == "High",
+                                styles.PRIORITY_HIGH_FG,
+                                styles.TEXT_SECONDARY,
+                            ),
+                        ),
                         styles.TEXT_SECONDARY,
                     ),
                 ),
-            ),
-            rx.cond(
-                row["field_name"] == "priority",
-                rx.cond(
-                    row["new_value"] == "Critical",
-                    styles.PRIORITY_CRITICAL_FG,
-                    rx.cond(
-                        row["new_value"] == "High",
-                        styles.PRIORITY_HIGH_FG,
-                        styles.TEXT_SECONDARY,
-                    ),
-                ),
-                styles.TEXT_SECONDARY,
             ),
         ),
     )

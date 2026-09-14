@@ -7,11 +7,11 @@ at 12:00 UTC. Never imported for I/O.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
-from trackr.constants import CATEGORIES, PRIORITIES, STATUSES
+from trackr.constants import ACTIVITY_ARCHIVED, CATEGORIES, PRIORITIES, STATUSES
 
-DEMO_DATA_VERSION = "1.0"
+DEMO_DATA_VERSION = "1.1"
 ANCHOR_HOUR_UTC = 12
 BANNED_TITLE_PHRASES = ("test", "dummy", "crc", "edited", "title only")
 
@@ -23,6 +23,7 @@ class ActivityTemplate(TypedDict):
     field: str
     old: str | None
     new: str | None
+    event_type: NotRequired[str]
 
 
 class IssueTemplate(TypedDict):
@@ -44,6 +45,7 @@ class ActivitySpec(TypedDict):
     field: str
     old: str | None
     new: str | None
+    event_type: NotRequired[str]
 
 
 class IssueSpec(TypedDict):
@@ -57,6 +59,7 @@ class IssueSpec(TypedDict):
     created_at: datetime
     updated_at: datetime
     resolved_at: datetime | None
+    archived_at: datetime | None
     events: list[ActivitySpec]
 
 
@@ -123,23 +126,29 @@ def materialize(anchor: date) -> list[IssueSpec]:
             0,
         )
         events: list[ActivitySpec] = []
+        archived_at = None
         for event in template["events"]:
             at_day = created.date() + timedelta(days=event["days"])
-            events.append(
-                {
-                    "at": datetime(
-                        at_day.year,
-                        at_day.month,
-                        at_day.day,
-                        event["hour"],
-                        event["minute"],
-                        0,
-                    ),
-                    "field": event["field"],
-                    "old": event["old"],
-                    "new": event["new"],
-                }
+            event_type = event.get("event_type")
+            at = datetime(
+                at_day.year,
+                at_day.month,
+                at_day.day,
+                event["hour"],
+                event["minute"],
+                0,
             )
+            spec_event: ActivitySpec = {
+                "at": at,
+                "field": event["field"],
+                "old": event["old"],
+                "new": event["new"],
+            }
+            if event_type:
+                spec_event["event_type"] = event_type
+            if event_type == ACTIVITY_ARCHIVED:
+                archived_at = at
+            events.append(spec_event)
         issues.append(
             {
                 "id": template["id"],
@@ -152,6 +161,7 @@ def materialize(anchor: date) -> list[IssueSpec]:
                 "created_at": created,
                 "updated_at": _updated_at(created, events),
                 "resolved_at": _resolved_at(template["status"], events),
+                "archived_at": archived_at,
                 "events": events,
             }
         )
@@ -183,10 +193,24 @@ def validate_dataset(issues: list[IssueSpec], *, anchor: date | None = None) -> 
         created = spec["created_at"]
         updated = spec["updated_at"]
         resolved = spec["resolved_at"]
+        archived = spec["archived_at"]
         if updated < created:
             raise ValueError(f"updated_at before created_at: {spec['title']}")
         if resolved is not None and resolved < created:
             raise ValueError(f"resolved_at before created_at: {spec['title']}")
+        if archived is not None:
+            if archived < created:
+                raise ValueError(f"archived_at before created_at: {spec['title']}")
+            if updated < archived:
+                raise ValueError(f"updated_at before archived_at: {spec['title']}")
+            if horizon is not None and archived > horizon:
+                raise ValueError(f"archived_at after anchor: {spec['title']}")
+            if not any(
+                event.get("event_type") == ACTIVITY_ARCHIVED for event in spec["events"]
+            ):
+                raise ValueError(f"archived issue missing archive activity: {spec['title']}")
+        elif any(event.get("event_type") == ACTIVITY_ARCHIVED for event in spec["events"]):
+            raise ValueError(f"archive activity without archived_at: {spec['title']}")
         if spec["status"] == "Resolved":
             if resolved is None:
                 raise ValueError(f"resolved issue missing resolved_at: {spec['title']}")
@@ -1062,5 +1086,75 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "new": 'In Progress',
                 },
             ],
+    },
+    {
+        "id": 29,
+        "title": "Nightly backup skipped stale WAL segments",
+        "description": (
+            "The backup worker ignored WAL files older than the retention window "
+            "and left restore points incomplete. After tightening the cutoff and "
+            "verifying a full restore, the job completed on schedule."
+        ),
+        "status": "Resolved",
+        "priority": "High",
+        "category": "Data",
+        "assignee": "Noah Kim",
+        "created_days": -153,
+        "created_hour": 10,
+        "created_minute": 15,
+        "events": [
+            {
+                "days": 1,
+                "hour": 9,
+                "minute": 40,
+                "field": "status",
+                "old": "Open",
+                "new": "In Progress",
+            },
+            {
+                "days": 4,
+                "hour": 16,
+                "minute": 20,
+                "field": "status",
+                "old": "In Progress",
+                "new": "Resolved",
+            },
+            {
+                "days": 18,
+                "hour": 11,
+                "minute": 5,
+                "field": "",
+                "old": None,
+                "new": None,
+                "event_type": "archived",
+            },
+        ],
+    },
+    {
+        "id": 30,
+        "title": "Orphan checkout flag still gates unused staging path",
+        "description": (
+            "A completed pricing experiment left a feature flag enabled on staging. "
+            "Checkout still branches on the unused toggle, which confuses anyone "
+            "reading the payment flow."
+        ),
+        "status": "Open",
+        "priority": "Low",
+        "category": "Frontend",
+        "assignee": None,
+        "created_days": -121,
+        "created_hour": 13,
+        "created_minute": 40,
+        "events": [
+            {
+                "days": 12,
+                "hour": 10,
+                "minute": 0,
+                "field": "",
+                "old": None,
+                "new": None,
+                "event_type": "archived",
+            },
+        ],
     },
 ]

@@ -8,6 +8,8 @@ from trackr.constants import (
     FILTER_UNASSIGNED,
     FILTER_UNRESOLVED,
     SAVED_VIEW_FILTERS,
+    SCOPE_ACTIVE,
+    SCOPE_ARCHIVED,
 )
 from trackr.issue_csv import issues_csv
 from trackr.issues_filters import (
@@ -39,6 +41,7 @@ def _ids(session, filters: IssueFilters) -> list[int]:
                 filters.category_filter,
                 filters.assignee_filter,
                 filters.sort_option,
+                filters.scope_filter,
             )
         ).all()
     )
@@ -163,7 +166,7 @@ def test_defaults_omitted_and_parameter_order():
         )
     )
     keys = [key for key, _ in parse_qsl(urlsplit(path).query, keep_blank_values=True)]
-    assert keys == [key for key in PARAM_ORDER if key != "view"]
+    assert keys == [key for key in PARAM_ORDER if key not in ("view", "scope")]
     assert "newest" not in path
     assert "all" not in path
     assert issues_path(IssueFilters(sort_option="Newest")) == "/issues"
@@ -177,6 +180,7 @@ def test_saved_view_canonical_urls():
         "Unassigned": "/issues?status=unresolved&assignee=unassigned",
         "Recently Updated": "/issues?sort=recently_updated",
         "Resolved": "/issues?status=resolved",
+        "Archived": "/issues?scope=archived",
     }
     for name, url in expected.items():
         filters = filters_from_saved_view(name)
@@ -246,6 +250,28 @@ def test_view_board_urls_and_invalid_fallback():
     assert list(PARAM_ORDER)[-1] == "view"
 
 
+def test_scope_urls_and_invalid_fallback():
+    assert issues_path(DEFAULT_FILTERS) == "/issues"
+    assert "scope=" not in issues_path(IssueFilters(scope_filter=SCOPE_ACTIVE))
+    assert issues_path(IssueFilters(scope_filter=SCOPE_ARCHIVED)) == "/issues?scope=archived"
+    assert parse_issue_params({"scope": "archived"}).scope_filter == SCOPE_ARCHIVED
+    assert parse_issue_params({"scope": "banana"}).scope_filter == SCOPE_ACTIVE
+    assert parse_issue_params({"scope": ""}).scope_filter == SCOPE_ACTIVE
+    archived_board = IssueFilters(scope_filter=SCOPE_ARCHIVED, view=VIEW_BOARD)
+    path = issues_path(archived_board)
+    assert path == "/issues?scope=archived&view=board"
+    assert parse_issue_query(urlsplit(path).query) == archived_board
+    keys = [key for key, _ in parse_qsl(urlsplit(path).query, keep_blank_values=True)]
+    assert keys == ["scope", "view"]
+    original = IssueFilters(
+        search_query="login",
+        status_filter="Resolved",
+        scope_filter=SCOPE_ARCHIVED,
+        sort_option="Oldest",
+    )
+    assert parse_issue_query(urlsplit(issues_path(original)).query) == original
+
+
 def test_saved_view_and_clear_preserve_board():
     critical = filters_from_saved_view("Critical", view=VIEW_BOARD)
     assert critical is not None
@@ -267,6 +293,24 @@ def test_saved_view_and_clear_preserve_board():
     assert cleared.view == VIEW_BOARD
     assert issues_path(cleared) == "/issues?view=board"
     assert issues_path(cleared_issue_filters(DEFAULT_FILTERS)) == "/issues"
+    archived_table = IssueFilters(
+        scope_filter=SCOPE_ARCHIVED, search_query="zzzz", status_filter="Open"
+    )
+    cleared_archived = cleared_issue_filters(archived_table)
+    assert cleared_archived.scope_filter == SCOPE_ARCHIVED
+    assert cleared_archived.view == VIEW_TABLE
+    assert issues_path(cleared_archived) == "/issues?scope=archived"
+    archived_board = IssueFilters(
+        scope_filter=SCOPE_ARCHIVED,
+        view=VIEW_BOARD,
+        priority_filter="Critical",
+    )
+    cleared_board = cleared_issue_filters(archived_board)
+    assert issues_path(cleared_board) == "/issues?scope=archived&view=board"
+    archived_saved = filters_from_saved_view("Archived", view=VIEW_BOARD)
+    assert archived_saved is not None
+    assert issues_path(archived_saved) == "/issues?scope=archived&view=board"
+    assert saved_view_name(archived_saved) == "Archived"
 
 
 def test_board_view_does_not_change_csv_population(seeded_session):
@@ -279,3 +323,77 @@ def test_search_url_matches_manual_search(seeded_session):
     parsed = parse_issue_params({"q": "cate"})
     manual = IssueFilters(search_query="cate")
     assert _ids(seeded_session, parsed) == _ids(seeded_session, manual)
+
+
+def test_active_and_archived_scope_populations(seeded_session):
+    active = _ids(seeded_session, IssueFilters())
+    archived = _ids(seeded_session, IssueFilters(scope_filter=SCOPE_ARCHIVED))
+    assert len(active) == 28
+    assert set(archived) == {29, 30}
+    assert set(active).isdisjoint(archived)
+    assert 29 not in active
+    assert 30 not in active
+
+
+def test_archived_scope_composes_with_filters(seeded_session):
+    resolved = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, status_filter="Resolved"),
+    )
+    open_ids = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, status_filter="Open"),
+    )
+    assert resolved == [29]
+    assert open_ids == [30]
+    high = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, priority_filter="High"),
+    )
+    assert high == [29]
+    data = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, category_filter="Data"),
+    )
+    assert data == [29]
+    unassigned = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, assignee_filter=FILTER_UNASSIGNED),
+    )
+    assert unassigned == [30]
+    search = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, search_query="Nightly"),
+    )
+    assert search == [29]
+    none = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, search_query="zzzz"),
+    )
+    assert none == []
+    oldest = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, sort_option="Oldest"),
+    )
+    newest = _ids(
+        seeded_session,
+        IssueFilters(scope_filter=SCOPE_ARCHIVED, sort_option="Newest"),
+    )
+    assert oldest == [29, 30]
+    assert newest == [30, 29]
+
+
+def test_csv_uses_canonical_scope(seeded_session):
+    active_rows = list(
+        seeded_session.exec(filtered_issue_statement(*IssueFilters().as_tuple())).all()
+    )
+    archived_rows = list(
+        seeded_session.exec(
+            filtered_issue_statement(
+                *IssueFilters(scope_filter=SCOPE_ARCHIVED).as_tuple()
+            )
+        ).all()
+    )
+    assert [row.id for row in active_rows] == _ids(seeded_session, IssueFilters())
+    assert {row.id for row in archived_rows} == {29, 30}
+    assert "archived_at" not in issues_csv(active_rows).splitlines()[0]

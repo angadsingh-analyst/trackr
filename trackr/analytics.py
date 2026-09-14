@@ -18,6 +18,7 @@ from trackr.constants import (
     PRIORITY_SORT_ORDER,
 )
 from trackr.models import Issue, IssueActivity
+from trackr.queries.issues import active_issue_clause
 
 UNASSIGNED_LABEL = "Unassigned"
 
@@ -86,9 +87,12 @@ class ActiveIssueRow(TypedDict):
     activity_count: int
 
 
-def _counts_by(session: Session, column: Any) -> dict[str, int]:
+def _counts_by(session: Session, column: Any, *where_clauses: Any) -> dict[str, int]:
     """Return {label: count} for a grouped Issue column."""
-    rows = session.exec(select(column, func.count(Issue.id)).group_by(column)).all()
+    statement = select(column, func.count(Issue.id)).group_by(column)
+    for clause in where_clauses:
+        statement = statement.where(clause)
+    rows = session.exec(statement).all()
     counts: dict[str, int] = {}
     for label, count in rows:
         if label is None:
@@ -137,9 +141,12 @@ def _fill_month_span(
 
 
 def status_summary(session: Session) -> tuple[int, int, int, int, float]:
-    """Return total, open, in-progress, resolved, and resolution rate."""
-    total = int(session.exec(select(func.count(Issue.id))).one() or 0)
-    counts = _counts_by(session, Issue.status)
+    """Return active-workspace total, open, in-progress, resolved, and rate."""
+    active = active_issue_clause()
+    total = int(
+        session.exec(select(func.count(Issue.id)).where(active)).one() or 0
+    )
+    counts = _counts_by(session, Issue.status, active)
     open_count = counts.get("Open", 0)
     in_progress_count = counts.get("In Progress", 0)
     resolved_count = counts.get("Resolved", 0)
@@ -148,7 +155,11 @@ def status_summary(session: Session) -> tuple[int, int, int, int, float]:
 
 
 def resolved_issue_rows(session: Session) -> list[tuple]:
-    """Priority and timestamps for resolved issues with both timestamps."""
+    """Priority and timestamps for resolved issues with both timestamps.
+
+    Historical: includes archived issues so archiving completed work does not
+    rewrite resolution averages.
+    """
     return list(
         session.exec(
             select(Issue.priority, Issue.created_at, Issue.resolved_at).where(
@@ -161,7 +172,7 @@ def resolved_issue_rows(session: Session) -> list[tuple]:
 
 
 def unresolved_issue_rows(session: Session) -> list[tuple]:
-    """Fields needed for aging and oldest-unresolved lists."""
+    """Fields needed for aging and oldest-unresolved lists (active only)."""
     return list(
         session.exec(
             select(
@@ -170,7 +181,7 @@ def unresolved_issue_rows(session: Session) -> list[tuple]:
                 Issue.status,
                 Issue.priority,
                 Issue.created_at,
-            ).where(Issue.status != "Resolved")
+            ).where(Issue.status != "Resolved", active_issue_clause())
         ).all()
     )
 
@@ -208,10 +219,11 @@ def average_resolution_hours(session: Session) -> float | None:
 
 
 def critical_unresolved(session: Session) -> tuple[int, float]:
-    """Unresolved Critical count and share of all Critical issues."""
+    """Unresolved Critical count and share of all active Critical issues."""
+    active = active_issue_clause()
     total_critical = int(
         session.exec(
-            select(func.count(Issue.id)).where(Issue.priority == "Critical")
+            select(func.count(Issue.id)).where(Issue.priority == "Critical", active)
         ).one()
         or 0
     )
@@ -220,6 +232,7 @@ def critical_unresolved(session: Session) -> tuple[int, float]:
             select(func.count(Issue.id)).where(
                 Issue.priority == "Critical",
                 Issue.status != "Resolved",
+                active,
             )
         ).one()
         or 0
@@ -266,7 +279,11 @@ def aging_and_oldest(
 
 
 def created_vs_resolved(session: Session) -> list[CreatedResolvedRow]:
-    """Monthly created vs resolved counts for every Issue row."""
+    """Monthly created vs resolved counts for every Issue row.
+
+    Historical performance chart: includes archived issues. Archiving old
+    completed work must not rewrite this trend.
+    """
     rows = list(session.exec(select(Issue.created_at, Issue.resolved_at)).all())
     created_counts: dict[tuple[int, int], int] = {}
     resolved_counts: dict[tuple[int, int], int] = {}
@@ -293,14 +310,16 @@ def created_vs_resolved(session: Session) -> list[CreatedResolvedRow]:
 
 
 def priority_breakdown(session: Session) -> list[CountRow]:
-    return _fill_labels(PRIORITY_SORT_ORDER, _counts_by(session, Issue.priority))
+    return _fill_labels(
+        PRIORITY_SORT_ORDER, _counts_by(session, Issue.priority, active_issue_clause())
+    )
 
 
 def unresolved_priority_counts(session: Session) -> list[CountRow]:
     """Unresolved issue counts for every priority, including zeros."""
     rows = session.exec(
         select(Issue.priority, func.count(Issue.id))
-        .where(Issue.status != "Resolved")
+        .where(Issue.status != "Resolved", active_issue_clause())
         .group_by(Issue.priority)
     ).all()
     counts = {
@@ -310,11 +329,16 @@ def unresolved_priority_counts(session: Session) -> list[CountRow]:
 
 
 def category_breakdown(session: Session) -> list[CountRow]:
-    return _fill_labels(CATEGORIES, _counts_by(session, Issue.category))
+    return _fill_labels(
+        CATEGORIES, _counts_by(session, Issue.category, active_issue_clause())
+    )
 
 
 def issues_over_time(session: Session) -> list[TimeRow]:
-    """Monthly issue-creation counts, including empty months in the span."""
+    """Monthly issue-creation counts, including empty months in the span.
+
+    Historical: includes archived issues so creation history is preserved.
+    """
     year_col = extract("year", Issue.created_at)
     month_col = extract("month", Issue.created_at)
     rows = session.exec(
@@ -343,10 +367,10 @@ def issues_over_time(session: Session) -> list[TimeRow]:
 
 
 def assignee_workload(session: Session) -> list[AssigneeRow]:
-    """Top five assignees by active (non-Resolved) issue count."""
+    """Top five assignees by active (non-Resolved, not archived) issue count."""
     rows = session.exec(
         select(Issue.assignee, func.count(Issue.id))
-        .where(Issue.status != "Resolved")
+        .where(Issue.status != "Resolved", active_issue_clause())
         .group_by(Issue.assignee)
         .order_by(func.count(Issue.id).desc())
     ).all()
@@ -361,19 +385,29 @@ def assignee_workload(session: Session) -> list[AssigneeRow]:
 
 
 def reopened_issue_count(session: Session) -> int:
-    """Distinct issues with a Status change from Resolved to Open or In Progress."""
+    """Distinct currently-active issues reopened from Resolved.
+
+    Operational health: archived reopened issues are excluded. Historical
+    status-change rows remain in the database.
+    """
     count = session.exec(
-        select(func.count(distinct(IssueActivity.issue_id))).where(
+        select(func.count(distinct(IssueActivity.issue_id)))
+        .join(Issue, Issue.id == IssueActivity.issue_id)
+        .where(
             IssueActivity.field_name == "status",
             IssueActivity.old_value == "Resolved",
             IssueActivity.new_value.in_(("Open", "In Progress")),
+            active_issue_clause(),
         )
     ).one()
     return int(count or 0)
 
 
 def status_change_count(session: Session) -> int:
-    """Total persisted Status field-change events."""
+    """Total persisted Status field-change events.
+
+    Historical: includes activity on archived issues.
+    """
     count = session.exec(
         select(func.count(IssueActivity.id)).where(
             IssueActivity.event_type == ACTIVITY_FIELD_CHANGED,
@@ -384,12 +418,15 @@ def status_change_count(session: Session) -> int:
 
 
 def most_active_issues(session: Session) -> list[ActiveIssueRow]:
-    """Top five issues by field-change activity, excluding Created events."""
+    """Top five active issues by field-change activity, excluding Created events."""
     activity_count = func.count(IssueActivity.id)
     rows = session.exec(
         select(Issue.id, Issue.title, activity_count)
         .join(IssueActivity, IssueActivity.issue_id == Issue.id)
-        .where(IssueActivity.event_type == ACTIVITY_FIELD_CHANGED)
+        .where(
+            IssueActivity.event_type == ACTIVITY_FIELD_CHANGED,
+            active_issue_clause(),
+        )
         .group_by(Issue.id, Issue.title)
         .order_by(activity_count.desc(), Issue.id.asc())
         .limit(5)
@@ -429,9 +466,12 @@ def pulse_text(
 
 
 def oldest_unresolved_age_days(session: Session, now: datetime) -> float | None:
-    """Age in days of the oldest unresolved issue, or None if none exist."""
+    """Age in days of the oldest unresolved active issue, or None if none exist."""
     created_at = session.exec(
-        select(func.min(Issue.created_at)).where(Issue.status != "Resolved")
+        select(func.min(Issue.created_at)).where(
+            Issue.status != "Resolved",
+            active_issue_clause(),
+        )
     ).one()
     if created_at is None:
         return None
@@ -519,7 +559,7 @@ def needs_attention(
             Issue.priority,
             Issue.created_at,
         )
-        .where(Issue.status != "Resolved")
+        .where(Issue.status != "Resolved", active_issue_clause())
         .order_by(priority_rank, Issue.created_at.asc())
         .limit(limit)
     ).all()

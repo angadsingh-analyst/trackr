@@ -26,6 +26,7 @@ class Issue(SQLModel, table=True):
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     resolved_at: datetime | None = None
+    archived_at: datetime | None = None
 
 
 class IssueActivity(SQLModel, table=True):

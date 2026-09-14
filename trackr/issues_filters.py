@@ -8,15 +8,26 @@ from urllib.parse import parse_qsl, urlencode
 
 from trackr.constants import (
     CATEGORIES,
+    DEFAULT_SCOPE,
     DEFAULT_SORT,
     FILTER_ALL,
     FILTER_UNASSIGNED,
     FILTER_UNRESOLVED,
     PRIORITIES,
     SAVED_VIEW_FILTERS,
+    SCOPE_ARCHIVED,
 )
 
-PARAM_ORDER = ("q", "status", "priority", "category", "assignee", "sort", "view")
+PARAM_ORDER = (
+    "q",
+    "status",
+    "priority",
+    "category",
+    "assignee",
+    "sort",
+    "scope",
+    "view",
+)
 ISSUES_PATH = "/issues"
 VIEW_TABLE = "Table"
 VIEW_BOARD = "Board"
@@ -37,12 +48,14 @@ SORT_TO_SLUG = {
     "Recently Updated": "recently_updated",
     "Priority": "priority",
 }
+SCOPE_TO_SLUG = {SCOPE_ARCHIVED: "archived"}
 
 SLUG_TO_STATUS = {slug: label for label, slug in STATUS_TO_SLUG.items()}
 SLUG_TO_PRIORITY = {slug: label for label, slug in PRIORITY_TO_SLUG.items()}
 SLUG_TO_CATEGORY = {slug: label for label, slug in CATEGORY_TO_SLUG.items()}
 SLUG_TO_ASSIGNEE = {slug: label for label, slug in ASSIGNEE_TO_SLUG.items()}
 SLUG_TO_SORT = {slug: label for label, slug in SORT_TO_SLUG.items()}
+SLUG_TO_SCOPE = {slug: label for label, slug in SCOPE_TO_SLUG.items()}
 
 
 @dataclass(frozen=True)
@@ -55,9 +68,10 @@ class IssueFilters:
     category_filter: str = FILTER_ALL
     assignee_filter: str = FILTER_ALL
     sort_option: str = DEFAULT_SORT
+    scope_filter: str = DEFAULT_SCOPE
     view: str = VIEW_TABLE
 
-    def as_tuple(self) -> tuple[str, str, str, str, str, str]:
+    def as_tuple(self) -> tuple[str, str, str, str, str, str, str]:
         return (
             self.search_query,
             self.status_filter,
@@ -65,6 +79,7 @@ class IssueFilters:
             self.category_filter,
             self.assignee_filter,
             self.sort_option,
+            self.scope_filter,
         )
 
     def with_updates(self, **changes: str) -> IssueFilters:
@@ -102,6 +117,9 @@ def parse_issue_params(params: Mapping[str, object] | None) -> IssueFilters:
             mapping.get("assignee"), SLUG_TO_ASSIGNEE, FILTER_ALL
         ),
         sort_option=_label_from_slug(mapping.get("sort"), SLUG_TO_SORT, DEFAULT_SORT),
+        scope_filter=_label_from_slug(
+            mapping.get("scope"), SLUG_TO_SCOPE, DEFAULT_SCOPE
+        ),
         view=_label_from_slug(mapping.get("view"), SLUG_TO_VIEW, VIEW_TABLE),
     )
 
@@ -132,6 +150,9 @@ def issue_filters_query(filters: IssueFilters) -> str:
     sort_slug = SORT_TO_SLUG.get(filters.sort_option)
     if sort_slug:
         items.append(("sort", sort_slug))
+    scope_slug = SCOPE_TO_SLUG.get(filters.scope_filter)
+    if scope_slug:
+        items.append(("scope", scope_slug))
     view_slug = VIEW_TO_SLUG.get(filters.view)
     if view_slug:
         items.append(("view", view_slug))
@@ -163,7 +184,7 @@ def filters_from_saved_view(
     preset = SAVED_VIEW_FILTERS.get(name)
     if preset is None:
         return None
-    search, status, priority, category, assignee, sort = preset
+    search, status, priority, category, assignee, sort, scope = preset
     return IssueFilters(
         search_query=search,
         status_filter=status,
@@ -171,13 +192,17 @@ def filters_from_saved_view(
         category_filter=category,
         assignee_filter=assignee,
         sort_option=sort,
+        scope_filter=scope,
         view=view if view in (VIEW_TABLE, VIEW_BOARD) else VIEW_TABLE,
     )
 
 
 def cleared_issue_filters(filters: IssueFilters) -> IssueFilters:
-    """Reset filter/sort fields and preserve presentation view."""
-    return DEFAULT_FILTERS.with_updates(view=filters.view)
+    """Reset filter/sort fields; preserve archive scope and Table/Board."""
+    return DEFAULT_FILTERS.with_updates(
+        scope_filter=filters.scope_filter,
+        view=filters.view,
+    )
 
 
 PULSE_UNRESOLVED_PATH = issues_path(IssueFilters(status_filter=FILTER_UNRESOLVED))

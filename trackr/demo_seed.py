@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import text
 from sqlmodel import Session, create_engine, delete
 
-from trackr.constants import ACTIVITY_CREATED, ACTIVITY_FIELD_CHANGED
+from trackr.constants import ACTIVITY_ARCHIVED, ACTIVITY_CREATED, ACTIVITY_FIELD_CHANGED
 from trackr.demo_data import (
     DEMO_DATA_VERSION,
     IssueSpec,
@@ -66,7 +66,11 @@ def _format_counts(counter: Counter, order: tuple[str, ...]) -> str:
 
 def summarize_dataset(issues: list[IssueSpec], anchor: date) -> dict:
     activity = len(issues) + sum(len(spec["events"]) for spec in issues)
-    unresolved = [spec for spec in issues if spec["status"] != "Resolved"]
+    unresolved = [
+        spec
+        for spec in issues
+        if spec["status"] != "Resolved" and spec["archived_at"] is None
+    ]
     now = anchor_datetime(anchor)
     oldest = None
     if unresolved:
@@ -136,6 +140,7 @@ def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, i
             created_at=spec["created_at"],
             updated_at=spec["updated_at"],
             resolved_at=spec["resolved_at"],
+            archived_at=spec["archived_at"],
         )
         session.add(issue)
         session.flush()
@@ -150,16 +155,26 @@ def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, i
         )
         activity_count += 1
         for event in spec["events"]:
-            session.add(
-                IssueActivity(
-                    issue_id=spec["id"],
-                    event_type=ACTIVITY_FIELD_CHANGED,
-                    field_name=event["field"],
-                    old_value=event["old"],
-                    new_value=event["new"],
-                    created_at=event["at"],
+            event_type = event.get("event_type") or ACTIVITY_FIELD_CHANGED
+            if event_type == ACTIVITY_ARCHIVED:
+                session.add(
+                    IssueActivity(
+                        issue_id=spec["id"],
+                        event_type=ACTIVITY_ARCHIVED,
+                        created_at=event["at"],
+                    )
                 )
-            )
+            else:
+                session.add(
+                    IssueActivity(
+                        issue_id=spec["id"],
+                        event_type=ACTIVITY_FIELD_CHANGED,
+                        field_name=event["field"],
+                        old_value=event["old"],
+                        new_value=event["new"],
+                        created_at=event["at"],
+                    )
+                )
             activity_count += 1
     return len(issues), activity_count
 

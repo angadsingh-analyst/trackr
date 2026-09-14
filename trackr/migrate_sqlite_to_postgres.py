@@ -53,6 +53,7 @@ def _copy_issue(issue: Issue) -> Issue:
         created_at=issue.created_at,
         updated_at=issue.updated_at,
         resolved_at=issue.resolved_at,
+        archived_at=issue.archived_at,
     )
 
 
