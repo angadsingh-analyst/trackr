@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from collections.abc import Sequence
 from typing import Literal, Mapping
 
 from sqlalchemy import delete
@@ -23,7 +24,8 @@ from trackr.constants import (
     STATUSES,
     TITLE_MAX_LENGTH,
 )
-from trackr.models import Issue, IssueActivity, utc_now
+from trackr.models import Issue, IssueActivity, IssueTag, utc_now
+from trackr.services.tags import set_issue_tags
 
 
 @dataclass(frozen=True)
@@ -135,8 +137,9 @@ def create_issue(
     form_data: Mapping[str, str | None],
     *,
     now: datetime | None = None,
+    tag_ids: Sequence[int] = (),
 ) -> CreateResult:
-    """Insert an Issue and its Created activity. Does not commit."""
+    """Insert an Issue, Created activity, and optional tags. Does not commit."""
     error, cleaned = validate_issue_form(form_data)
     if error or cleaned is None:
         return CreateResult(status="invalid", error=error)
@@ -163,6 +166,16 @@ def create_issue(
             created_at=clock,
         )
     )
+    session.flush()
+    if issue.id is None:
+        return CreateResult(status="invalid", error="Unable to create issue.")
+    if tag_ids:
+        tag_result = set_issue_tags(session, issue.id, tag_ids, now=clock)
+        if tag_result.status != "updated":
+            return CreateResult(
+                status="invalid",
+                error=tag_result.error or "One or more tags are invalid.",
+            )
     session.flush()
     return CreateResult(status="created", issue=issue)
 
@@ -263,6 +276,7 @@ def delete_issue(session: Session, issue_id: int) -> DeleteResult:
         return DeleteResult(status="missing")
     if not _is_archived(issue):
         return DeleteResult(status="invalid_state")
+    session.exec(delete(IssueTag).where(IssueTag.issue_id == issue.id))
     session.exec(
         delete(IssueActivity).where(IssueActivity.issue_id == issue.id)
     )

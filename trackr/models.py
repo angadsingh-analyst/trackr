@@ -39,3 +39,19 @@ class IssueActivity(SQLModel, table=True):
     old_value: str | None = None
     new_value: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
+
+
+class Tag(SQLModel, table=True):
+    """Reusable workspace tag. Identity is normalized_name."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(max_length=32)
+    normalized_name: str = Field(max_length=128, unique=True)
+    created_at: datetime = Field(default_factory=utc_now)
+
+
+class IssueTag(SQLModel, table=True):
+    """Many-to-many link between Issue and Tag."""
+
+    issue_id: int = Field(foreign_key="issue.id", primary_key=True)
+    tag_id: int = Field(foreign_key="tag.id", primary_key=True, index=True)

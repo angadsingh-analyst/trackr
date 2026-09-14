@@ -9,6 +9,7 @@ from trackr.constants import (
     STATUSES,
     TITLE_MAX_LENGTH,
 )
+from trackr.components.tag_selector import edit_tag_selector
 from trackr.state import AppState
 
 
@@ -120,11 +121,12 @@ def edit_issue_dialog() -> rx.Component:
                         placeholder="Optional",
                         width="100%",
                     ),
-                    spacing="1",
-                    width="100%",
-                    align="stretch",
-                ),
-                rx.hstack(
+                        spacing="1",
+                        width="100%",
+                        align="stretch",
+                    ),
+                    edit_tag_selector(),
+                    rx.hstack(
                     rx.spacer(),
                     rx.button(
                         "Cancel",

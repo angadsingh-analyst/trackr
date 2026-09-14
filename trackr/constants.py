@@ -30,14 +30,16 @@ ASSIGNEE_FILTERS = (FILTER_ALL, FILTER_UNASSIGNED)
 SORT_OPTIONS = ("Newest", "Oldest", "Recently Updated", "Priority")
 DEFAULT_SORT = "Newest"
 
-# (search, status, priority, category, assignee, sort, scope)
-SAVED_VIEW_FILTERS: dict[str, tuple[str, str, str, str, str, str, str]] = {
+# (search, status, priority, category, assignee, tag, sort, scope)
+SavedViewTuple = tuple[str, str, str, str, str, int | None, str, str]
+SAVED_VIEW_FILTERS: dict[str, SavedViewTuple] = {
     "All": (
         "",
         FILTER_ALL,
         FILTER_ALL,
         FILTER_ALL,
         FILTER_ALL,
+        None,
         DEFAULT_SORT,
         SCOPE_ACTIVE,
     ),
@@ -47,6 +49,7 @@ SAVED_VIEW_FILTERS: dict[str, tuple[str, str, str, str, str, str, str]] = {
         "Critical",
         FILTER_ALL,
         FILTER_ALL,
+        None,
         DEFAULT_SORT,
         SCOPE_ACTIVE,
     ),
@@ -56,6 +59,7 @@ SAVED_VIEW_FILTERS: dict[str, tuple[str, str, str, str, str, str, str]] = {
         FILTER_ALL,
         FILTER_ALL,
         FILTER_UNASSIGNED,
+        None,
         DEFAULT_SORT,
         SCOPE_ACTIVE,
     ),
@@ -65,6 +69,7 @@ SAVED_VIEW_FILTERS: dict[str, tuple[str, str, str, str, str, str, str]] = {
         FILTER_ALL,
         FILTER_ALL,
         FILTER_ALL,
+        None,
         "Recently Updated",
         SCOPE_ACTIVE,
     ),
@@ -74,6 +79,7 @@ SAVED_VIEW_FILTERS: dict[str, tuple[str, str, str, str, str, str, str]] = {
         FILTER_ALL,
         FILTER_ALL,
         FILTER_ALL,
+        None,
         DEFAULT_SORT,
         SCOPE_ACTIVE,
     ),
@@ -83,6 +89,7 @@ SAVED_VIEW_FILTERS: dict[str, tuple[str, str, str, str, str, str, str]] = {
         FILTER_ALL,
         FILTER_ALL,
         FILTER_ALL,
+        None,
         DEFAULT_SORT,
         SCOPE_ARCHIVED,
     ),
@@ -91,11 +98,19 @@ SAVED_VIEW_NAMES = tuple(SAVED_VIEW_FILTERS)
 PRIORITY_SORT_ORDER = ("Critical", "High", "Medium", "Low")
 
 TITLE_MAX_LENGTH = 200
+TAG_MAX_LENGTH = 32
+TAG_NORMALIZED_MAX_LENGTH = 128
+MAX_TAGS_PER_ISSUE = 5
+VISIBLE_ISSUE_TAG_CHIPS = 2
+TAG_SELECT_PLACEHOLDER = "Add existing tag"
+UNKNOWN_TAG_LABEL = "Unknown tag"
 
 ACTIVITY_CREATED = "created"
 ACTIVITY_FIELD_CHANGED = "field_changed"
 ACTIVITY_ARCHIVED = "archived"
 ACTIVITY_RESTORED = "restored"
+ACTIVITY_TAG_ADDED = "tag_added"
+ACTIVITY_TAG_REMOVED = "tag_removed"
 TRACKABLE_FIELDS = (
     "title",
     "description",

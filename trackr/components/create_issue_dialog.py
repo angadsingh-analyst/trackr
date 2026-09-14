@@ -12,6 +12,7 @@ from trackr.constants import (
     STATUSES,
     TITLE_MAX_LENGTH,
 )
+from trackr.components.tag_selector import create_tag_selector
 from trackr.state import AppState
 
 
@@ -113,6 +114,7 @@ def create_issue_dialog() -> rx.Component:
                         width="100%",
                         align="stretch",
                     ),
+                    create_tag_selector(),
                     rx.hstack(
                         rx.spacer(),
                         rx.button(

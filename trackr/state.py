@@ -45,8 +45,12 @@ from trackr.constants import (
     DEFAULT_SORT,
     DEFAULT_STATUS,
     FILTER_ALL,
+    MAX_TAGS_PER_ISSUE,
     SCOPE_ARCHIVED,
     STATUSES,
+    TAG_SELECT_PLACEHOLDER,
+    UNKNOWN_TAG_LABEL,
+    VISIBLE_ISSUE_TAG_CHIPS,
 )
 from trackr.board import partition_issue_rows, visible_board_columns
 from trackr.issues_filters import (
@@ -60,8 +64,9 @@ from trackr.issues_filters import (
 )
 from trackr.issue_csv import issues_csv
 from trackr.issue_search import description_match_parts, split_match
-from trackr.models import Issue, IssueActivity, utc_now
+from trackr.models import Issue, IssueActivity, Tag, utc_now
 from trackr.queries.issues import filtered_issue_statement, scope_exists_statement
+from trackr.queries.tags import list_tags, tags_by_issue_ids
 from trackr.services.issues import (
     archive_issue as persist_archive_issue,
     create_issue as persist_new_issue,
@@ -71,11 +76,19 @@ from trackr.services.issues import (
     update_issue_status as persist_update_issue_status,
     validate_issue_form,
 )
+from trackr.services.tags import create_or_get_tag, set_issue_tags
 
 logger = logging.getLogger(__name__)
 
 RECENT_ISSUE_LIMIT = 5
 ISSUE_DETAIL_ROUTE = "/issues/[issue_id]"
+
+
+class TagChip(TypedDict):
+    """Serializable Tag for list, board, detail, and selectors."""
+
+    id: int
+    name: str
 
 
 class IssueRow(TypedDict):
@@ -98,6 +111,10 @@ class IssueRow(TypedDict):
     excerpt_suffix: str
     is_archived: bool
     archived_at: str
+    tags: list[TagChip]
+    visible_tags: list[TagChip]
+    tag_overflow: int
+    tag_names: str
 
 
 class IssueFormData(TypedDict):
@@ -126,7 +143,13 @@ def _format_datetime(value: datetime | None) -> str:
     return f"{value.day} {value.strftime('%b %Y')}, {hour12}:{value.strftime('%M %p')}"
 
 
-def _to_issue_row(issue: Issue, search_query: str = "") -> IssueRow:
+def _tag_chips(tags: list[Tag]) -> list[TagChip]:
+    return [{"id": tag.id or 0, "name": tag.name} for tag in tags]
+
+
+def _to_issue_row(
+    issue: Issue, search_query: str = "", tags: list[Tag] | None = None
+) -> IssueRow:
     query = search_query.strip()
     title_prefix, title_hit, title_suffix = issue.title, "", ""
     match_excerpt = ""
@@ -137,6 +160,7 @@ def _to_issue_row(issue: Issue, search_query: str = "") -> IssueRow:
             match_excerpt, excerpt_prefix, excerpt_hit, excerpt_suffix = (
                 description_match_parts(issue.description, query)
             )
+    chips = _tag_chips(tags or [])
     return {
         "id": issue.id or 0,
         "title": issue.title,
@@ -155,6 +179,10 @@ def _to_issue_row(issue: Issue, search_query: str = "") -> IssueRow:
         "excerpt_suffix": excerpt_suffix,
         "is_archived": issue.archived_at is not None,
         "archived_at": _format_date(issue.archived_at),
+        "tags": chips,
+        "visible_tags": chips[:VISIBLE_ISSUE_TAG_CHIPS],
+        "tag_overflow": max(0, len(chips) - VISIBLE_ISSUE_TAG_CHIPS),
+        "tag_names": ", ".join(chip["name"] for chip in chips),
     }
 
 
@@ -202,9 +230,17 @@ class AppState(rx.State):
     priority_filter: str = FILTER_ALL
     category_filter: str = FILTER_ALL
     assignee_filter: str = FILTER_ALL
+    tag_filter: int | None = None
     sort_option: str = DEFAULT_SORT
     scope_filter: str = DEFAULT_SCOPE
     view: str = VIEW_TABLE
+    tag_options: list[TagChip] = []
+    create_tag_ids: list[int] = []
+    edit_tag_ids: list[int] = []
+    create_tag_draft: str = ""
+    edit_tag_draft: str = ""
+    create_tag_error: str = ""
+    edit_tag_error: str = ""
     has_issues: bool = False
     issues_loaded: bool = False
     dashboard_loaded: bool = False
@@ -248,6 +284,7 @@ class AppState(rx.State):
     detail_resolved_at: str = ""
     detail_archived: bool = False
     detail_archived_at: str = ""
+    detail_tags: list[TagChip] = []
     detail_issue_found: bool = False
     detail_loading: bool = True
     detail_activity: list[ActivityRow] = []
@@ -278,6 +315,7 @@ class AppState(rx.State):
             or self.priority_filter != FILTER_ALL
             or self.category_filter != FILTER_ALL
             or self.assignee_filter != FILTER_ALL
+            or self.tag_filter is not None
             or self.sort_option != DEFAULT_SORT
         )
 
@@ -544,14 +582,23 @@ class AppState(rx.State):
                 self.priority_filter,
                 self.category_filter,
                 self.assignee_filter,
+                self.tag_filter,
                 self.sort_option,
                 self.scope_filter,
             )
             records = list(session.exec(statement).all())
+            issue_ids = [issue.id for issue in records if issue.id is not None]
+            tags_map = tags_by_issue_ids(session, issue_ids)
+            self.tag_options = _tag_chips(list_tags(session))
 
         self.has_issues = existing_id is not None
         self.issues = [
-            _to_issue_row(issue, self.search_query) for issue in records
+            _to_issue_row(
+                issue,
+                self.search_query,
+                tags_map.get(issue.id or 0, []),
+            )
+            for issue in records
         ]
         self.issues_loaded = True
 
@@ -571,6 +618,7 @@ class AppState(rx.State):
         self.detail_resolved_at = ""
         self.detail_archived = False
         self.detail_archived_at = ""
+        self.detail_tags = []
         self.detail_issue_found = False
         self.detail_loading = False
         self.detail_activity = []
@@ -619,6 +667,11 @@ class AppState(rx.State):
             self.detail_resolved_at = _format_datetime(issue.resolved_at)
             self.detail_archived = issue.archived_at is not None
             self.detail_archived_at = _format_date(issue.archived_at)
+            detail_tags = []
+            if issue.id is not None:
+                detail_tags = tags_by_issue_ids(session, [issue.id]).get(issue.id, [])
+            self.detail_tags = _tag_chips(detail_tags)
+            self.tag_options = _tag_chips(list_tags(session))
             self.detail_activity = [
                 to_activity_row(row, _format_datetime) for row in records
             ]
@@ -710,6 +763,102 @@ class AppState(rx.State):
     def show_board_resolved(self) -> bool:
         return "Resolved" in visible_board_columns(self.status_filter)
 
+    @rx.var
+    def tag_filter_items(self) -> list[str]:
+        names = [FILTER_ALL]
+        names.extend(tag["name"] for tag in self.tag_options)
+        if self.tag_filter is not None:
+            known = {tag["id"] for tag in self.tag_options}
+            if self.tag_filter not in known:
+                names.append(UNKNOWN_TAG_LABEL)
+        return names
+
+    @rx.var
+    def tag_filter_value(self) -> str:
+        if self.tag_filter is None:
+            return FILTER_ALL
+        for tag in self.tag_options:
+            if tag["id"] == self.tag_filter:
+                return tag["name"]
+        return UNKNOWN_TAG_LABEL
+
+    @rx.var
+    def create_selected_tags(self) -> list[TagChip]:
+        return self._chips_for_ids(self.create_tag_ids)
+
+    @rx.var
+    def edit_selected_tags(self) -> list[TagChip]:
+        return self._chips_for_ids(self.edit_tag_ids)
+
+    @rx.var
+    def create_tag_select_items(self) -> list[str]:
+        return self._available_tag_names(self.create_tag_ids)
+
+    @rx.var
+    def edit_tag_select_items(self) -> list[str]:
+        return self._available_tag_names(self.edit_tag_ids)
+
+    @rx.var
+    def create_tag_select_value(self) -> str:
+        return TAG_SELECT_PLACEHOLDER
+
+    @rx.var
+    def edit_tag_select_value(self) -> str:
+        return TAG_SELECT_PLACEHOLDER
+
+    @rx.var
+    def create_tags_at_limit(self) -> bool:
+        return len(self.create_tag_ids) >= MAX_TAGS_PER_ISSUE
+
+    @rx.var
+    def edit_tags_at_limit(self) -> bool:
+        return len(self.edit_tag_ids) >= MAX_TAGS_PER_ISSUE
+
+    def _chips_for_ids(self, tag_ids: list[int]) -> list[TagChip]:
+        by_id = {tag["id"]: tag for tag in self.tag_options}
+        return [by_id[tag_id] for tag_id in tag_ids if tag_id in by_id]
+
+    def _available_tag_names(self, selected_ids: list[int]) -> list[str]:
+        selected = set(selected_ids)
+        names = [
+            tag["name"] for tag in self.tag_options if tag["id"] not in selected
+        ]
+        return [TAG_SELECT_PLACEHOLDER, *names]
+
+    def _upsert_tag_option(self, tag: Tag) -> None:
+        chip: TagChip = {"id": tag.id or 0, "name": tag.name}
+        options = [item for item in self.tag_options if item["id"] != chip["id"]]
+        options.append(chip)
+        options.sort(key=lambda item: item["name"].casefold())
+        self.tag_options = options
+
+    def _refresh_tag_options(self) -> None:
+        with rx.session() as session:
+            self.tag_options = _tag_chips(list_tags(session))
+
+    def _resolve_tag_from_name(self, raw: str) -> tuple[Tag | None, str | None]:
+        with rx.session() as session:
+            result = create_or_get_tag(session, raw)
+            if result.status == "invalid" or result.tag is None:
+                return None, result.error or "Tag name is invalid."
+            session.commit()
+            session.refresh(result.tag)
+            tag_id = result.tag.id
+            tag_name = result.tag.name
+            tag_normalized = result.tag.normalized_name
+        if tag_id is None:
+            return None, "Tag name is invalid."
+        tag = Tag(id=tag_id, name=tag_name, normalized_name=tag_normalized)
+        self._upsert_tag_option(tag)
+        return tag, None
+
+    def _select_tag_id(self, current: list[int], tag_id: int) -> tuple[list[int], str]:
+        if tag_id in current:
+            return current, ""
+        if len(current) >= MAX_TAGS_PER_ISSUE:
+            return current, f"An issue can have at most {MAX_TAGS_PER_ISSUE} tags."
+        return [*current, tag_id], ""
+
     def _board_rows_for(self, status: str) -> list[IssueRow]:
         groups = partition_issue_rows(
             self.issues, visible_board_columns(self.status_filter)
@@ -723,6 +872,7 @@ class AppState(rx.State):
             priority_filter=self.priority_filter,
             category_filter=self.category_filter,
             assignee_filter=self.assignee_filter,
+            tag_filter=self.tag_filter,
             sort_option=self.sort_option,
             scope_filter=self.scope_filter,
             view=self.view,
@@ -734,6 +884,7 @@ class AppState(rx.State):
         self.priority_filter = filters.priority_filter
         self.category_filter = filters.category_filter
         self.assignee_filter = filters.assignee_filter
+        self.tag_filter = filters.tag_filter
         self.sort_option = filters.sort_option
         self.scope_filter = filters.scope_filter
         self.view = filters.view
@@ -798,6 +949,20 @@ class AppState(rx.State):
             replace=False,
         )
 
+    def set_tag_filter(self, value: str):
+        if value == UNKNOWN_TAG_LABEL:
+            return
+        tag_id = None
+        if value != FILTER_ALL:
+            for tag in self.tag_options:
+                if tag["name"] == value:
+                    tag_id = tag["id"]
+                    break
+        return self._navigate_issue_filters(
+            self._issue_filters().with_updates(tag_filter=tag_id),
+            replace=False,
+        )
+
     def set_sort_option(self, value: str):
         return self._navigate_issue_filters(
             self._issue_filters().with_updates(sort_option=value),
@@ -828,16 +993,19 @@ class AppState(rx.State):
                         self.priority_filter,
                         self.category_filter,
                         self.assignee_filter,
+                        self.tag_filter,
                         self.sort_option,
                         self.scope_filter,
                     )
                 ).all()
             )
+            issue_ids = [issue.id for issue in records if issue.id is not None]
+            tags_map = tags_by_issue_ids(session, issue_ids)
         if not records:
             return
         filename = f"trackr_issues_{utc_now().strftime('%Y-%m-%d')}.csv"
         return rx.download(
-            data=issues_csv(records),
+            data=issues_csv(records, tags_map),
             filename=filename,
             mime_type="text/csv",
         )
@@ -854,6 +1022,10 @@ class AppState(rx.State):
         if not self.show_create_issue:
             self.create_form_key += 1
         self.form_error = ""
+        self.create_tag_ids = []
+        self.create_tag_draft = ""
+        self.create_tag_error = ""
+        self._refresh_tag_options()
         self.show_create_issue = True
 
     def open_create_issue(self):
@@ -863,6 +1035,7 @@ class AppState(rx.State):
     def close_create_issue(self):
         """Close the create-issue dialog."""
         self.form_error = ""
+        self.create_tag_error = ""
         self.show_create_issue = False
 
     def set_create_issue_open(self, is_open: bool):
@@ -872,11 +1045,72 @@ class AppState(rx.State):
             return
         self.show_create_issue = False
         self.form_error = ""
+        self.create_tag_error = ""
+
+    def set_create_tag_draft(self, value: str):
+        self.create_tag_draft = value
+        self.create_tag_error = ""
+
+    def set_edit_tag_draft(self, value: str):
+        self.edit_tag_draft = value
+        self.edit_tag_error = ""
+
+    def remove_create_tag(self, tag_id: int):
+        self.create_tag_ids = [item for item in self.create_tag_ids if item != tag_id]
+        self.create_tag_error = ""
+
+    def remove_edit_tag(self, tag_id: int):
+        self.edit_tag_ids = [item for item in self.edit_tag_ids if item != tag_id]
+        self.edit_tag_error = ""
+
+    def select_create_tag_name(self, name: str):
+        if name in ("", TAG_SELECT_PLACEHOLDER):
+            return
+        for tag in self.tag_options:
+            if tag["name"] == name:
+                selected, error = self._select_tag_id(self.create_tag_ids, tag["id"])
+                self.create_tag_ids = selected
+                self.create_tag_error = error
+                return
+
+    def select_edit_tag_name(self, name: str):
+        if name in ("", TAG_SELECT_PLACEHOLDER):
+            return
+        for tag in self.tag_options:
+            if tag["name"] == name:
+                selected, error = self._select_tag_id(self.edit_tag_ids, tag["id"])
+                self.edit_tag_ids = selected
+                self.edit_tag_error = error
+                return
+
+    def add_create_tag_from_draft(self):
+        tag, error = self._resolve_tag_from_name(self.create_tag_draft)
+        if error or tag is None or tag.id is None:
+            self.create_tag_error = error or "Tag name is invalid."
+            return
+        selected, limit_error = self._select_tag_id(self.create_tag_ids, tag.id)
+        self.create_tag_ids = selected
+        self.create_tag_error = limit_error
+        self.create_tag_draft = ""
+
+    def add_edit_tag_from_draft(self):
+        tag, error = self._resolve_tag_from_name(self.edit_tag_draft)
+        if error or tag is None or tag.id is None:
+            self.edit_tag_error = error or "Tag name is invalid."
+            return
+        selected, limit_error = self._select_tag_id(self.edit_tag_ids, tag.id)
+        self.edit_tag_ids = selected
+        self.edit_tag_error = limit_error
+        self.edit_tag_draft = ""
 
     def create_issue(self, form_data: IssueFormData):
         """Validate form data, insert a new Issue, and reload the list."""
         if self.is_creating_issue:
             return
+        if self.create_tag_draft.strip():
+            self.add_create_tag_from_draft()
+            if self.create_tag_error:
+                return
         error, cleaned = validate_issue_form(form_data)
         if error or cleaned is None:
             self.form_error = error or "Unable to create issue."
@@ -887,8 +1121,11 @@ class AppState(rx.State):
         try:
             with rx.session() as session:
                 try:
-                    result = persist_new_issue(session, cleaned)
+                    result = persist_new_issue(
+                        session, cleaned, tag_ids=self.create_tag_ids
+                    )
                     if result.status == "invalid":
+                        session.rollback()
                         self.form_error = result.error or "Unable to create issue."
                         return
                     session.commit()
@@ -898,6 +1135,9 @@ class AppState(rx.State):
                     return rx.toast.error("Unable to create issue.")
 
             self.form_error = ""
+            self.create_tag_ids = []
+            self.create_tag_draft = ""
+            self.create_tag_error = ""
             self.show_create_issue = False
             if self.scope_filter == SCOPE_ARCHIVED:
                 return [
@@ -915,11 +1155,14 @@ class AppState(rx.State):
             return
         with rx.session() as session:
             issue = session.get(Issue, issue_id)
-
-        if issue is None:
-            return rx.toast.error("That issue no longer exists.")
-        if issue.archived_at is not None:
-            return rx.toast.error("Archived issues cannot be edited.")
+            if issue is None:
+                return rx.toast.error("That issue no longer exists.")
+            if issue.archived_at is not None:
+                return rx.toast.error("Archived issues cannot be edited.")
+            tags = []
+            if issue.id is not None:
+                tags = tags_by_issue_ids(session, [issue.id]).get(issue.id, [])
+            self.tag_options = _tag_chips(list_tags(session))
 
         self.edit_issue_id = issue.id
         self.edit_title = issue.title
@@ -928,6 +1171,9 @@ class AppState(rx.State):
         self.edit_priority = issue.priority
         self.edit_category = issue.category
         self.edit_assignee = issue.assignee or ""
+        self.edit_tag_ids = [tag.id for tag in tags if tag.id is not None]
+        self.edit_tag_draft = ""
+        self.edit_tag_error = ""
         self.edit_form_error = ""
         self.show_edit_issue = True
 
@@ -964,6 +1210,10 @@ class AppState(rx.State):
         """Validate edit fields, update the Issue row, and reload the list."""
         if self.is_saving_issue:
             return
+        if self.edit_tag_draft.strip():
+            self.add_edit_tag_from_draft()
+            if self.edit_tag_error:
+                return
         form_data: IssueFormData = {
             "title": self.edit_title,
             "description": self.edit_description,
@@ -984,12 +1234,39 @@ class AppState(rx.State):
         self.is_saving_issue = True
         yield
         try:
+            clock = utc_now()
             with rx.session() as session:
                 try:
-                    result = persist_update_issue(session, self.edit_issue_id, cleaned)
+                    result = persist_update_issue(
+                        session, self.edit_issue_id, cleaned, now=clock
+                    )
                     if result.status == "invalid":
+                        session.rollback()
                         self.edit_form_error = result.error or "Unable to save changes."
                         return
+                    if result.status in ("missing", "invalid_state"):
+                        pass
+                    else:
+                        tag_result = set_issue_tags(
+                            session,
+                            self.edit_issue_id,
+                            self.edit_tag_ids,
+                            now=clock,
+                        )
+                        if tag_result.status == "invalid":
+                            session.rollback()
+                            self.edit_form_error = (
+                                tag_result.error or "Unable to save changes."
+                            )
+                            return
+                        if tag_result.status == "invalid_state":
+                            result = result.__class__(
+                                status="invalid_state", issue=tag_result.issue
+                            )
+                        elif result.status == "unchanged" and tag_result.status == "updated":
+                            result = result.__class__(
+                                status="updated", issue=tag_result.issue
+                            )
                     if result.status == "updated":
                         session.commit()
                 except Exception:

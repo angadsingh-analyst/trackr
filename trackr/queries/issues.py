@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlmodel import case, or_, select
+from sqlmodel import case, exists, or_, select
 
 from trackr.constants import (
     FILTER_ALL,
@@ -13,7 +13,7 @@ from trackr.constants import (
     SCOPE_ARCHIVED,
 )
 from trackr.issue_search import search_match_clause, search_relevance_clause
-from trackr.models import Issue
+from trackr.models import Issue, IssueTag
 
 
 def issue_scope_clause(scope_filter: str):
@@ -39,6 +39,7 @@ def filtered_issue_statement(
     priority_filter: str,
     category_filter: str,
     assignee_filter: str,
+    tag_filter: int | None,
     sort_option: str,
     scope_filter: str = SCOPE_ACTIVE,
 ):
@@ -60,6 +61,13 @@ def filtered_issue_statement(
     if assignee_filter == FILTER_UNASSIGNED:
         statement = statement.where(
             or_(Issue.assignee.is_(None), Issue.assignee == "")
+        )
+    if tag_filter is not None:
+        statement = statement.where(
+            exists().where(
+                IssueTag.issue_id == Issue.id,
+                IssueTag.tag_id == tag_filter,
+            )
         )
 
     if sort_option == "Oldest":

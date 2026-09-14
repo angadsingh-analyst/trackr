@@ -58,7 +58,13 @@ def test_csv_population_matches_filter(seeded_session):
     rows = list(
         seeded_session.exec(
             filtered_issue_statement(
-                "search", FILTER_ALL, FILTER_ALL, FILTER_ALL, FILTER_ALL, DEFAULT_SORT
+                "search",
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                None,
+                DEFAULT_SORT,
             )
         ).all()
     )

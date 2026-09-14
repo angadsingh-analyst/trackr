@@ -32,19 +32,7 @@ from trackr.queries.issues import filtered_issue_statement
 
 
 def _ids(session, filters: IssueFilters) -> list[int]:
-    rows = list(
-        session.exec(
-            filtered_issue_statement(
-                filters.search_query,
-                filters.status_filter,
-                filters.priority_filter,
-                filters.category_filter,
-                filters.assignee_filter,
-                filters.sort_option,
-                filters.scope_filter,
-            )
-        ).all()
-    )
+    rows = list(session.exec(filtered_issue_statement(*filters.as_tuple())).all())
     return [row.id for row in rows]
 
 
@@ -162,6 +150,7 @@ def test_defaults_omitted_and_parameter_order():
             priority_filter="Critical",
             category_filter="Backend",
             assignee_filter=FILTER_UNASSIGNED,
+            tag_filter=4,
             sort_option="Recently Updated",
         )
     )

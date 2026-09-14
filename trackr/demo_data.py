@@ -9,11 +9,56 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import NotRequired, TypedDict
 
-from trackr.constants import ACTIVITY_ARCHIVED, CATEGORIES, PRIORITIES, STATUSES
+from trackr.constants import (
+    ACTIVITY_ARCHIVED,
+    ACTIVITY_TAG_ADDED,
+    ACTIVITY_TAG_REMOVED,
+    CATEGORIES,
+    PRIORITIES,
+    STATUSES,
+)
 
-DEMO_DATA_VERSION = "1.1"
+DEMO_DATA_VERSION = "1.2"
 ANCHOR_HOUR_UTC = 12
 BANNED_TITLE_PHRASES = ("test", "dummy", "crc", "edited", "title only")
+
+DEMO_TAGS: tuple[tuple[int, str], ...] = (
+    (1, "Regression"),
+    (2, "Customer Reported"),
+    (3, "Tech Debt"),
+    (4, "Accessibility"),
+    (5, "Mobile"),
+    (6, "API"),
+    (7, "Data Quality"),
+)
+
+# 24 associations. Untagged issues: 4, 12, 14, 15, 23, 24, 25, 26, 27.
+DEMO_ISSUE_TAGS: tuple[tuple[int, int], ...] = (
+    (1, 2),
+    (2, 7),
+    (3, 5),
+    (3, 4),
+    (5, 2),
+    (6, 6),
+    (7, 7),
+    (8, 1),
+    (9, 5),
+    (10, 1),
+    (11, 2),
+    (13, 7),
+    (16, 7),
+    (17, 4),
+    (18, 3),
+    (19, 1),
+    (20, 6),
+    (20, 1),
+    (21, 3),
+    (22, 1),
+    (28, 6),
+    (29, 7),
+    (29, 3),
+    (30, 3),
+)
 
 
 class ActivityTemplate(TypedDict):
@@ -468,7 +513,35 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
         "created_days": -12,
         "created_hour": 13,
         "created_minute": 40,
-        "events": [],
+        "events": [
+                {
+                    "days": 0,
+                    "hour": 14,
+                    "minute": 10,
+                    "field": "",
+                    "old": None,
+                    "new": "Tech Debt",
+                    "event_type": ACTIVITY_TAG_ADDED,
+                },
+                {
+                    "days": 0,
+                    "hour": 16,
+                    "minute": 20,
+                    "field": "",
+                    "old": "Tech Debt",
+                    "new": None,
+                    "event_type": ACTIVITY_TAG_REMOVED,
+                },
+                {
+                    "days": 1,
+                    "hour": 9,
+                    "minute": 45,
+                    "field": "",
+                    "old": None,
+                    "new": "Regression",
+                    "event_type": ACTIVITY_TAG_ADDED,
+                },
+            ],
     },
     {
         "id": 9,
@@ -526,6 +599,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "field": 'status',
                     "old": 'Open',
                     "new": 'In Progress',
+                },
+                {
+                    "days": 1,
+                    "hour": 11,
+                    "minute": 15,
+                    "field": "",
+                    "old": None,
+                    "new": "Regression",
+                    "event_type": ACTIVITY_TAG_ADDED,
                 },
             ],
     },
@@ -826,6 +908,15 @@ DEMO_TEMPLATES: list[IssueTemplate] = [
                     "field": 'status',
                     "old": 'Open',
                     "new": 'In Progress',
+                },
+                {
+                    "days": 0,
+                    "hour": 15,
+                    "minute": 30,
+                    "field": "",
+                    "old": None,
+                    "new": "API",
+                    "event_type": ACTIVITY_TAG_ADDED,
                 },
                 {
                     "days": 1,

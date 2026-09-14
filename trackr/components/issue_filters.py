@@ -143,6 +143,25 @@ def issue_filters() -> rx.Component:
                 ASSIGNEE_FILTERS,
                 "Assignee",
             ),
+            rx.vstack(
+                _field_label("Tag"),
+                rx.select(
+                    AppState.tag_filter_items,
+                    value=AppState.tag_filter_value,
+                    on_change=AppState.set_tag_filter,
+                    position="popper",
+                    size="2",
+                    variant="classic",
+                    custom_attrs={"aria-label": "Tag"},
+                    style={
+                        **styles.FILTER_CONTROL,
+                        "width": "100%",
+                    },
+                ),
+                spacing="1",
+                align="stretch",
+                style={"minWidth": "9rem", "flex": "1 1 9rem"},
+            ),
             _filter_select(
                 AppState.sort_option,
                 AppState.set_sort_option,

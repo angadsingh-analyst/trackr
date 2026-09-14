@@ -4,6 +4,7 @@ import reflex as rx
 
 from trackr import styles
 from trackr.components.badge import priority_badge
+from trackr.components.tag_chip import compact_tag_chips
 from trackr.constants import STATUSES
 from trackr.state import AppState, IssueRow
 
@@ -158,6 +159,7 @@ def _board_card(issue: IssueRow) -> rx.Component:
             ),
         ),
         _title_block(issue),
+        compact_tag_chips(issue),
         rx.flex(
             priority_badge(issue["priority"]),
             rx.text(

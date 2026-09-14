@@ -13,7 +13,7 @@ from trackr.demo_data import (
 
 
 def test_version_and_size():
-    assert DEMO_DATA_VERSION == "1.1"
+    assert DEMO_DATA_VERSION == "1.2"
     assert len(DEMO_TEMPLATES) == 30
     assert [template["id"] for template in DEMO_TEMPLATES] == list(range(1, 31))
 
@@ -23,7 +23,7 @@ def test_materialize_fixed_anchor():
     validate_dataset(issues, anchor=date(2026, 9, 14))
     assert len(issues) == 30
     activity = 30 + sum(len(spec["events"]) for spec in issues)
-    assert activity == 79
+    assert activity == 84
     assert sum(1 for spec in issues if was_reopened(spec["events"])) == 3
     archived = [spec for spec in issues if spec["archived_at"] is not None]
     assert {spec["id"] for spec in archived} == {29, 30}

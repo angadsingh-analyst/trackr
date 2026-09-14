@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import csv
 import io
 from datetime import datetime
 
-from trackr.models import Issue
+from trackr.models import Issue, Tag
 
 CSV_COLUMNS = (
     "ID",
@@ -19,6 +20,7 @@ CSV_COLUMNS = (
     "Created At",
     "Updated At",
     "Resolved At",
+    "Tags",
 )
 
 
@@ -48,12 +50,17 @@ def _csv_timestamp(value: datetime | None) -> str:
     return value.strftime("%Y-%m-%d %H:%M:%S")
 
 
-def issues_csv(issues: list[Issue]) -> str:
+def issues_csv(
+    issues: list[Issue],
+    tags_by_issue_id: Mapping[int, Sequence[Tag]] | None = None,
+) -> str:
     """Return a UTF-8 CSV string for Issue rows. Nulls become empty cells."""
+    mapping = tags_by_issue_id or {}
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(CSV_COLUMNS)
     for issue in issues:
+        tags = mapping.get(issue.id or 0, ())
         writer.writerow(
             [
                 issue.id or "",
@@ -66,6 +73,7 @@ def issues_csv(issues: list[Issue]) -> str:
                 _csv_timestamp(issue.created_at),
                 _csv_timestamp(issue.updated_at),
                 _csv_timestamp(issue.resolved_at),
+                safe_csv_cell("; ".join(tag.name for tag in tags)),
             ]
         )
     return buffer.getvalue()

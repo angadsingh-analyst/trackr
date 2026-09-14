@@ -11,6 +11,7 @@ from trackr.components.edit_issue_dialog import edit_issue_dialog
 from trackr.components.issue_board import issue_board
 from trackr.components.issue_filters import issue_filters
 from trackr.components.loading import loading_indicator
+from trackr.components.tag_chip import compact_tag_chips
 from trackr.issues_filters import VIEW_BOARD, VIEW_TABLE
 from trackr.state import AppState, IssueRow
 from trackr.template import template
@@ -75,6 +76,7 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
                         style={"color": styles.TEXT_MUTED},
                     ),
                 ),
+                compact_tag_chips(issue),
                 spacing="1",
                 align="start",
                 class_name="min-w-0",

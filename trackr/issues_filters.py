@@ -24,6 +24,7 @@ PARAM_ORDER = (
     "priority",
     "category",
     "assignee",
+    "tag",
     "sort",
     "scope",
     "view",
@@ -67,22 +68,24 @@ class IssueFilters:
     priority_filter: str = FILTER_ALL
     category_filter: str = FILTER_ALL
     assignee_filter: str = FILTER_ALL
+    tag_filter: int | None = None
     sort_option: str = DEFAULT_SORT
     scope_filter: str = DEFAULT_SCOPE
     view: str = VIEW_TABLE
 
-    def as_tuple(self) -> tuple[str, str, str, str, str, str, str]:
+    def as_tuple(self) -> tuple[str, str, str, str, str, int | None, str, str]:
         return (
             self.search_query,
             self.status_filter,
             self.priority_filter,
             self.category_filter,
             self.assignee_filter,
+            self.tag_filter,
             self.sort_option,
             self.scope_filter,
         )
 
-    def with_updates(self, **changes: str) -> IssueFilters:
+    def with_updates(self, **changes: object) -> IssueFilters:
         return replace(self, **changes)
 
 
@@ -96,6 +99,19 @@ def _label_from_slug(raw: object | None, lookup: dict[str, str], default: str) -
     if not slug:
         return default
     return lookup.get(slug, default)
+
+
+def _parse_tag_id(raw: object | None) -> int | None:
+    """Keep a parsed integer tag id; drop blank or non-integer values."""
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
 
 
 def parse_issue_params(params: Mapping[str, object] | None) -> IssueFilters:
@@ -116,6 +132,7 @@ def parse_issue_params(params: Mapping[str, object] | None) -> IssueFilters:
         assignee_filter=_label_from_slug(
             mapping.get("assignee"), SLUG_TO_ASSIGNEE, FILTER_ALL
         ),
+        tag_filter=_parse_tag_id(mapping.get("tag")),
         sort_option=_label_from_slug(mapping.get("sort"), SLUG_TO_SORT, DEFAULT_SORT),
         scope_filter=_label_from_slug(
             mapping.get("scope"), SLUG_TO_SCOPE, DEFAULT_SCOPE
@@ -147,6 +164,8 @@ def issue_filters_query(filters: IssueFilters) -> str:
     assignee_slug = ASSIGNEE_TO_SLUG.get(filters.assignee_filter)
     if assignee_slug:
         items.append(("assignee", assignee_slug))
+    if filters.tag_filter is not None:
+        items.append(("tag", str(filters.tag_filter)))
     sort_slug = SORT_TO_SLUG.get(filters.sort_option)
     if sort_slug:
         items.append(("sort", sort_slug))
@@ -184,13 +203,14 @@ def filters_from_saved_view(
     preset = SAVED_VIEW_FILTERS.get(name)
     if preset is None:
         return None
-    search, status, priority, category, assignee, sort, scope = preset
+    search, status, priority, category, assignee, tag, sort, scope = preset
     return IssueFilters(
         search_query=search,
         status_filter=status,
         priority_filter=priority,
         category_filter=category,
         assignee_filter=assignee,
+        tag_filter=tag,
         sort_option=sort,
         scope_filter=scope,
         view=view if view in (VIEW_TABLE, VIEW_BOARD) else VIEW_TABLE,

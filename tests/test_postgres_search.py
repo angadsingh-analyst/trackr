@@ -11,7 +11,7 @@ from sqlmodel import Session, SQLModel, create_engine
 from trackr.constants import DEFAULT_SORT, FILTER_ALL
 from trackr.demo_data import materialize
 from trackr.demo_seed import seed_into_session
-from trackr.models import Issue, IssueActivity  # noqa: F401
+from trackr.models import Issue, IssueActivity, IssueTag, Tag  # noqa: F401
 from trackr.queries.issues import filtered_issue_statement
 from tests.conftest import postgres_test_url
 
@@ -38,7 +38,13 @@ def test_postgres_word_prefix_escape(postgres_session):
     rows = list(
         postgres_session.exec(
             filtered_issue_statement(
-                "cate", FILTER_ALL, FILTER_ALL, FILTER_ALL, FILTER_ALL, DEFAULT_SORT
+                "cate",
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                None,
+                DEFAULT_SORT,
             )
         ).all()
     )
@@ -51,7 +57,13 @@ def test_postgres_search_relevance(postgres_session):
     rows = list(
         postgres_session.exec(
             filtered_issue_statement(
-                "search", FILTER_ALL, FILTER_ALL, FILTER_ALL, FILTER_ALL, DEFAULT_SORT
+                "search",
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                None,
+                DEFAULT_SORT,
             )
         ).all()
     )

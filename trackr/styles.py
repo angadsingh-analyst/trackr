@@ -217,6 +217,18 @@ PANEL = {
     "borderRadius": RADIUS_PANEL,
 }
 
+TAG_CHIP = {
+    "color": ACCENT,
+    "borderColor": ACCENT_TINT,
+    "backgroundColor": ACCENT_TINT,
+}
+
+TAG_OVERFLOW = {
+    "color": TEXT_SECONDARY,
+    "borderColor": BG_SECONDARY,
+    "backgroundColor": BG_SECONDARY,
+}
+
 # Shared chrome around Radix size="2". Do not set height or padding here.
 BUTTON_BASE = {
     "borderRadius": RADIUS_CONTROL,

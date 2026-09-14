@@ -11,11 +11,21 @@ from trackr.constants import (
 from trackr.queries.issues import filtered_issue_statement
 
 
-def _query(session, search, status, priority, category, assignee, sort, scope=SCOPE_ACTIVE):
+def _query(
+    session,
+    search,
+    status,
+    priority,
+    category,
+    assignee,
+    sort,
+    scope=SCOPE_ACTIVE,
+    tag=None,
+):
     rows = list(
         session.exec(
             filtered_issue_statement(
-                search, status, priority, category, assignee, sort, scope
+                search, status, priority, category, assignee, tag, sort, scope
             )
         ).all()
     )
@@ -163,9 +173,17 @@ def test_saved_views(seeded_session):
         "Archived": 2,
     }
     for name, filters in SAVED_VIEW_FILTERS.items():
-        search, status, priority, category, assignee, sort, scope = filters
+        search, status, priority, category, assignee, tag, sort, scope = filters
         ids, rows = _query(
-            seeded_session, search, status, priority, category, assignee, sort, scope
+            seeded_session,
+            search,
+            status,
+            priority,
+            category,
+            assignee,
+            sort,
+            scope,
+            tag,
         )
         assert len(ids) == expected_counts[name], name
         if name == "Critical":

@@ -15,7 +15,13 @@ def _titles(session: Session, query: str) -> list[str]:
     rows = list(
         session.exec(
             filtered_issue_statement(
-                query, FILTER_ALL, FILTER_ALL, FILTER_ALL, FILTER_ALL, DEFAULT_SORT
+                query,
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                None,
+                DEFAULT_SORT,
             )
         ).all()
     )

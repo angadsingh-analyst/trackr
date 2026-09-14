@@ -9,6 +9,7 @@ from trackr.components.badge import category_badge, priority_badge, status_badge
 from trackr.components.delete_issue_dialog import delete_issue_dialog
 from trackr.components.edit_issue_dialog import edit_issue_dialog
 from trackr.components.loading import loading_indicator
+from trackr.components.tag_chip import detail_tag_chips
 from trackr.constants import STATUSES
 from trackr.state import AppState
 from trackr.template import template
@@ -195,6 +196,11 @@ def _found_content() -> rx.Component:
             rx.grid(
                 _detail_row("Issue ID", "#" + AppState.detail_issue_id.to_string()),
                 _detail_row("Assignee", AppState.detail_assignee),
+                rx.box(
+                    rx.text("Tags", size="1", style={"color": styles.TEXT_MUTED}),
+                    rx.box(detail_tag_chips(), class_name="mt-1"),
+                    class_name="min-w-0",
+                ),
                 _detail_row("Created", AppState.detail_created_at),
                 _detail_row("Last Updated", AppState.detail_updated_at),
                 _detail_row("Resolved", AppState.detail_resolved_at),

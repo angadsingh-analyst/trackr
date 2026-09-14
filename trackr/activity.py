@@ -12,6 +12,8 @@ from trackr.constants import (
     ACTIVITY_FIELD_CHANGED,
     ACTIVITY_FIELD_LABELS,
     ACTIVITY_RESTORED,
+    ACTIVITY_TAG_ADDED,
+    ACTIVITY_TAG_REMOVED,
     TRACKABLE_FIELDS,
 )
 from trackr.models import Issue, IssueActivity
@@ -87,6 +89,16 @@ def to_activity_row(
         new_display = ""
     elif row.event_type == ACTIVITY_RESTORED:
         summary = "Issue restored"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_TAG_ADDED:
+        summary = f"Tag added: {row.new_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_TAG_REMOVED:
+        summary = f"Tag removed: {row.old_value or ''}"
         show_values = False
         old_display = ""
         new_display = ""
