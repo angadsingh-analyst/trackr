@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlmodel import select
 
 from trackr.activity import to_activity_row
+from trackr.components.subtask_list import subtask_remove_available
 from trackr.constants import (
     ACTIVITY_PARENT_REMOVED,
     ACTIVITY_PARENT_SET,
@@ -254,6 +255,30 @@ def test_child_archive_does_not_archive_parent(session):
     session.commit()
     parent = session.get(Issue, parent.id)
     assert parent.archived_at is None
+
+
+def test_subtask_remove_action_hidden_for_archived_child(session):
+    parent = _issue(session, "Parent")
+    active = _issue(session, "Active child")
+    archived = _issue(session, "Archived child")
+    set_issue_parent(session, active.id, parent.id, now=LATER)
+    set_issue_parent(session, archived.id, parent.id, now=LATER)
+    session.commit()
+    archive_issue(session, archived.id, now=THIRD)
+    session.commit()
+    parent = session.get(Issue, parent.id)
+    assert parent.archived_at is None
+    children = {row["title"]: row for row in subtasks_for_issue(session, parent.id)}
+    assert children["Active child"]["is_archived"] is False
+    assert children["Archived child"]["is_archived"] is True
+    assert subtask_remove_available(
+        parent_archived=False,
+        child_archived=children["Active child"]["is_archived"],
+    )
+    assert not subtask_remove_available(
+        parent_archived=False,
+        child_archived=children["Archived child"]["is_archived"],
+    )
 
 
 def test_progress_excludes_archived_children(session):

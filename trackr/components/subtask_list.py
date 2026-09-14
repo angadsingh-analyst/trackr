@@ -9,6 +9,11 @@ from trackr.queries.subtasks import SubtaskRow
 from trackr.state import AppState
 
 
+def subtask_remove_available(*, parent_archived: bool, child_archived: bool) -> bool:
+    """Remove from parent is offered only when both parent and child are active."""
+    return not parent_archived and not child_archived
+
+
 def _subtask_row(row: SubtaskRow) -> rx.Component:
     return rx.flex(
         rx.hstack(
@@ -39,20 +44,24 @@ def _subtask_row(row: SubtaskRow) -> rx.Component:
         ),
         rx.cond(
             AppState.detail_archived,
-            rx.box(),
-            rx.button(
-                "Remove from parent",
-                type="button",
-                variant="ghost",
-                size="1",
-                on_click=AppState.detach_subtask(row["id"]),
-                disabled=AppState.is_detaching_subtask,
-                custom_attrs={
-                    "aria-label": "Remove issue #"
-                    + row["id"].to_string()
-                    + " from parent"
-                },
-                style=styles.GHOST_BUTTON,
+            rx.fragment(),
+            rx.cond(
+                row["is_archived"],
+                rx.fragment(),
+                rx.button(
+                    "Remove from parent",
+                    type="button",
+                    variant="ghost",
+                    size="1",
+                    on_click=AppState.detach_subtask(row["id"]),
+                    disabled=AppState.is_detaching_subtask,
+                    custom_attrs={
+                        "aria-label": "Remove issue #"
+                        + row["id"].to_string()
+                        + " from parent"
+                    },
+                    style=styles.GHOST_BUTTON,
+                ),
             ),
         ),
         justify="between",
