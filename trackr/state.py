@@ -106,14 +106,18 @@ class IssueFormData(TypedDict):
 
 
 def _format_date(value: datetime | None) -> str:
-    return value.strftime("%-d %b %Y") if value else ""
+    if not value:
+        return ""
+    # Avoid POSIX-only strftime flags such as %-d; they raise on Windows.
+    return f"{value.day} {value.strftime('%b %Y')}"
 
 
 def _format_datetime(value: datetime | None) -> str:
     """Human-readable timestamp for the issue detail page."""
     if value is None:
         return "—"
-    return value.strftime("%-d %b %Y, %-I:%M %p")
+    hour12 = value.hour % 12 or 12
+    return f"{value.day} {value.strftime('%b %Y')}, {hour12}:{value.strftime('%M %p')}"
 
 
 def _to_issue_row(issue: Issue, search_query: str = "") -> IssueRow:
