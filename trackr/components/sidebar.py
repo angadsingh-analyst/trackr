@@ -8,6 +8,7 @@ from trackr.state import AppState
 NAV_ITEMS = [
     {"label": "Dashboard", "href": "/"},
     {"label": "Issues", "href": "/issues"},
+    {"label": "Milestones", "href": "/milestones"},
     {"label": "Analytics", "href": "/analytics"},
     {"label": "About", "href": "/settings"},
 ]
@@ -18,7 +19,12 @@ def _is_active(href: str):
         href == "/issues",
         (AppState.router.route_id == "/issues")
         | (AppState.router.route_id == "/issues/[issue_id]"),
-        AppState.router.url.path == href,
+        rx.cond(
+            href == "/milestones",
+            (AppState.router.route_id == "/milestones")
+            | (AppState.router.route_id == "/milestones/[milestone_id]"),
+            AppState.router.url.path == href,
+        ),
     )
 
 

@@ -48,6 +48,7 @@ SORT_TO_SLUG = {
     "Oldest": "oldest",
     "Recently Updated": "recently_updated",
     "Priority": "priority",
+    "Due date": "due_date",
 }
 SCOPE_TO_SLUG = {SCOPE_ARCHIVED: "archived"}
 

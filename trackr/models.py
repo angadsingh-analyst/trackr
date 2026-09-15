@@ -1,6 +1,6 @@
 """Database models for Trackr."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import CheckConstraint, UniqueConstraint
 from sqlmodel import Field, SQLModel
@@ -35,9 +35,25 @@ class Issue(SQLModel, table=True):
     updated_at: datetime = Field(default_factory=utc_now)
     resolved_at: datetime | None = None
     archived_at: datetime | None = None
+    due_date: date | None = None
+    milestone_id: int | None = Field(
+        default=None, foreign_key="milestone.id", index=True
+    )
     parent_issue_id: int | None = Field(
         default=None, foreign_key="issue.id", index=True
     )
+
+
+class Milestone(SQLModel, table=True):
+    """Lightweight planning container. Identity is the row id."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    name: str = Field(max_length=80)
+    description: str = Field(default="", max_length=500)
+    due_date: date | None = None
+    completed_at: datetime | None = None
+    created_at: datetime = Field(default_factory=utc_now)
+    updated_at: datetime = Field(default_factory=utc_now)
 
 
 class IssueActivity(SQLModel, table=True):

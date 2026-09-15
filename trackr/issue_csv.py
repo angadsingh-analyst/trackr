@@ -21,6 +21,8 @@ CSV_COLUMNS = (
     "Updated At",
     "Resolved At",
     "Tags",
+    "Due Date",
+    "Milestone",
 )
 
 
@@ -53,14 +55,19 @@ def _csv_timestamp(value: datetime | None) -> str:
 def issues_csv(
     issues: list[Issue],
     tags_by_issue_id: Mapping[int, Sequence[Tag]] | None = None,
+    milestone_names: Mapping[int, str] | None = None,
 ) -> str:
     """Return a UTF-8 CSV string for Issue rows. Nulls become empty cells."""
     mapping = tags_by_issue_id or {}
+    names = milestone_names or {}
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(CSV_COLUMNS)
     for issue in issues:
         tags = mapping.get(issue.id or 0, ())
+        milestone_name = ""
+        if issue.milestone_id is not None:
+            milestone_name = names.get(issue.milestone_id, "")
         writer.writerow(
             [
                 issue.id or "",
@@ -74,6 +81,8 @@ def issues_csv(
                 _csv_timestamp(issue.updated_at),
                 _csv_timestamp(issue.resolved_at),
                 safe_csv_cell("; ".join(tag.name for tag in tags)),
+                issue.due_date.isoformat() if issue.due_date else "",
+                safe_csv_cell(milestone_name),
             ]
         )
     return buffer.getvalue()

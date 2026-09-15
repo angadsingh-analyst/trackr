@@ -9,8 +9,14 @@ from typing import TypedDict
 from trackr.constants import (
     ACTIVITY_ARCHIVED,
     ACTIVITY_CREATED,
+    ACTIVITY_DUE_DATE_CHANGED,
+    ACTIVITY_DUE_DATE_REMOVED,
+    ACTIVITY_DUE_DATE_SET,
     ACTIVITY_FIELD_CHANGED,
     ACTIVITY_FIELD_LABELS,
+    ACTIVITY_MILESTONE_ASSIGNED,
+    ACTIVITY_MILESTONE_CHANGED,
+    ACTIVITY_MILESTONE_REMOVED,
     ACTIVITY_PARENT_REMOVED,
     ACTIVITY_PARENT_SET,
     ACTIVITY_RELATION_ADDED,
@@ -24,6 +30,12 @@ from trackr.constants import (
     TRACKABLE_FIELDS,
 )
 from trackr.models import Issue, IssueActivity
+from trackr.planning import (
+    activity_category,
+    format_calendar_date,
+    format_due_activity_value,
+    format_time_label,
+)
 
 
 class ActivityChange(TypedDict):
@@ -46,6 +58,9 @@ class ActivityRow(TypedDict):
     new_value: str
     show_values: bool
     created_at: str
+    category: str
+    date_group: str
+    time_label: str
 
 
 class DashboardActivityRow(ActivityRow):
@@ -137,6 +152,39 @@ def to_activity_row(
         show_values = False
         old_display = ""
         new_display = ""
+    elif row.event_type == ACTIVITY_DUE_DATE_SET:
+        summary = f"Due date set: {format_due_activity_value(row.new_value)}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_DUE_DATE_CHANGED:
+        summary = (
+            f"Due date changed: {format_due_activity_value(row.old_value)} → "
+            f"{format_due_activity_value(row.new_value)}"
+        )
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_DUE_DATE_REMOVED:
+        summary = f"Due date removed: {format_due_activity_value(row.old_value)}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_MILESTONE_ASSIGNED:
+        summary = f"Milestone assigned: {row.new_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_MILESTONE_CHANGED:
+        summary = f"Milestone changed: {row.old_value or ''} → {row.new_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
+    elif row.event_type == ACTIVITY_MILESTONE_REMOVED:
+        summary = f"Milestone removed: {row.old_value or ''}"
+        show_values = False
+        old_display = ""
+        new_display = ""
     elif row.event_type == ACTIVITY_FIELD_CHANGED and field_name == "description":
         summary = "Description updated"
         show_values = False
@@ -147,6 +195,7 @@ def to_activity_row(
         show_values = True
         old_display = display_activity_value(field_name, row.old_value)
         new_display = display_activity_value(field_name, row.new_value)
+    date_value = row.created_at.date() if row.created_at is not None else None
     return {
         "id": row.id or 0,
         "event_type": row.event_type,
@@ -157,4 +206,7 @@ def to_activity_row(
         "new_value": new_display,
         "show_values": show_values,
         "created_at": format_datetime(row.created_at),
+        "category": activity_category(row.event_type, field_name),
+        "date_group": format_calendar_date(date_value),
+        "time_label": format_time_label(row.created_at),
     }

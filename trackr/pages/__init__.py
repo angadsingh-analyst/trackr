@@ -1,3 +1,11 @@
 """Application pages."""
 
-from trackr.pages import analytics, dashboard, issue_detail, issues, settings  # noqa: F401
+from trackr.pages import (  # noqa: F401
+    analytics,
+    dashboard,
+    issue_detail,
+    issues,
+    milestone_detail,
+    milestones,
+    settings,
+)

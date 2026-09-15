@@ -11,7 +11,7 @@ from sqlmodel import Session, SQLModel, create_engine
 from trackr.constants import DEFAULT_SORT, FILTER_ALL
 from trackr.demo_data import materialize
 from trackr.demo_seed import seed_into_session
-from trackr.models import Issue, IssueActivity, IssueTag, Tag  # noqa: F401
+from trackr.models import Issue, IssueActivity, IssueTag, Milestone, Tag  # noqa: F401
 from trackr.queries.issues import filtered_issue_statement
 from tests.conftest import postgres_test_url
 
@@ -27,7 +27,7 @@ def postgres_session():
     SQLModel.metadata.drop_all(engine)
     SQLModel.metadata.create_all(engine)
     with Session(engine) as session:
-        seed_into_session(session, materialize(date(2026, 9, 14)))
+        seed_into_session(session, materialize(date(2026, 9, 14)), date(2026, 9, 14))
         session.commit()
         yield session
     SQLModel.metadata.drop_all(engine)

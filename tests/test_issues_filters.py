@@ -78,9 +78,9 @@ def test_priority_category_assignee_sort_slugs():
         == "/issues?assignee=unassigned"
     )
     assert (
-        issues_path(IssueFilters(sort_option="Recently Updated"))
-        == "/issues?sort=recently_updated"
+        parse_issue_params({"sort": "due_date"}).sort_option == "Due date"
     )
+    assert issues_path(IssueFilters(sort_option="Due date")) == "/issues?sort=due_date"
 
 
 def test_filters_round_trip():

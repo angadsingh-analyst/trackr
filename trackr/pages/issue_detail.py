@@ -207,6 +207,32 @@ def _found_content() -> rx.Component:
                     rx.box(detail_tag_chips(), class_name="mt-1"),
                     class_name="min-w-0",
                 ),
+                rx.cond(
+                    AppState.detail_due_label != "",
+                    _detail_row("Due date", AppState.detail_due_label),
+                    _detail_row("Due date", "None"),
+                ),
+                rx.cond(
+                    AppState.detail_milestone_id > 0,
+                    rx.box(
+                        rx.text(
+                            "Milestone",
+                            size="1",
+                            style={"color": styles.TEXT_MUTED},
+                        ),
+                        rx.link(
+                            AppState.detail_milestone_name,
+                            href="/milestones/"
+                            + AppState.detail_milestone_id.to_string(),
+                            size="2",
+                            class_name="mt-1",
+                            underline="none",
+                            style=styles.LINK,
+                        ),
+                        class_name="min-w-0",
+                    ),
+                    _detail_row("Milestone", "None"),
+                ),
                 _detail_row("Created", AppState.detail_created_at),
                 _detail_row("Last Updated", AppState.detail_updated_at),
                 _detail_row("Resolved", AppState.detail_resolved_at),

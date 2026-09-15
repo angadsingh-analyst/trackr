@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import create_engine, func, text
 from sqlmodel import Session, select
 
-from trackr.models import Issue, IssueRelation, IssueTag, Tag
+from trackr.models import Issue, IssueRelation, IssueTag, Milestone, Tag
 
 SQLITE_PATH = Path(__file__).resolve().parent.parent / "trackr.db"
 SQLITE_URL = f"sqlite:///{SQLITE_PATH}"
@@ -54,7 +54,21 @@ def _copy_issue(issue: Issue, parent_issue_id: int | None = None) -> Issue:
         updated_at=issue.updated_at,
         resolved_at=issue.resolved_at,
         archived_at=issue.archived_at,
+        due_date=issue.due_date,
+        milestone_id=issue.milestone_id,
         parent_issue_id=parent_issue_id,
+    )
+
+
+def _copy_milestone(milestone: Milestone) -> Milestone:
+    return Milestone(
+        id=milestone.id,
+        name=milestone.name,
+        description=milestone.description,
+        due_date=milestone.due_date,
+        completed_at=milestone.completed_at,
+        created_at=milestone.created_at,
+        updated_at=milestone.updated_at,
     )
 
 
@@ -80,6 +94,7 @@ def migrate() -> None:
     try:
         with Session(sqlite_engine) as sqlite_session:
             source_tags = list(sqlite_session.exec(select(Tag)).all())
+            source_milestones = list(sqlite_session.exec(select(Milestone)).all())
             source_issues = list(sqlite_session.exec(select(Issue)).all())
             source_links = list(sqlite_session.exec(select(IssueTag)).all())
             source_relations = list(sqlite_session.exec(select(IssueRelation)).all())
@@ -94,6 +109,9 @@ def migrate() -> None:
                 postgres_session.exec(select(func.count(Issue.id))).one() or 0
             )
             existing_tags = postgres_session.exec(select(func.count(Tag.id))).one() or 0
+            existing_milestones = (
+                postgres_session.exec(select(func.count(Milestone.id))).one() or 0
+            )
             existing_links = (
                 postgres_session.exec(select(func.count(IssueTag.issue_id))).one() or 0
             )
@@ -103,6 +121,7 @@ def migrate() -> None:
             if (
                 int(existing_issues) > 0
                 or int(existing_tags) > 0
+                or int(existing_milestones) > 0
                 or int(existing_links) > 0
                 or int(existing_relations) > 0
             ):
@@ -114,6 +133,8 @@ def migrate() -> None:
                 )
                 sys.exit(1)
 
+            for milestone in source_milestones:
+                postgres_session.add(_copy_milestone(milestone))
             for tag in source_tags:
                 postgres_session.add(_copy_tag(tag))
             for issue in source_issues:
@@ -163,6 +184,15 @@ def migrate() -> None:
                     ),
                     {"max_id": max_tag_id},
                 )
+            max_milestone_id = postgres_session.exec(select(func.max(Milestone.id))).one()
+            if max_milestone_id is not None:
+                postgres_session.execute(
+                    text(
+                        "SELECT setval("
+                        "pg_get_serial_sequence('milestone', 'id'), :max_id)"
+                    ),
+                    {"max_id": max_milestone_id},
+                )
             max_relation_id = postgres_session.exec(
                 select(func.max(IssueRelation.id))
             ).one()
@@ -188,8 +218,8 @@ def migrate() -> None:
 
     print(
         f"Copied {len(source_issues)} issue(s), {len(source_tags)} tag(s), "
-        f"{len(source_links)} issue-tag link(s), and {len(source_relations)} "
-        "relation(s) from SQLite to PostgreSQL."
+        f"{len(source_milestones)} milestone(s), {len(source_links)} issue-tag "
+        f"link(s), and {len(source_relations)} relation(s) from SQLite to PostgreSQL."
     )
 
 

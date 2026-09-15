@@ -18,7 +18,7 @@ def seed() -> None:
         if existing is not None:
             print("Issues already exist; skipping seed.")
             return
-        issue_count, activity = seed_into_session(session, issues)
+        issue_count, activity = seed_into_session(session, issues, anchor)
         session.commit()
         print(f"Seeded {issue_count} issues and {activity} activity rows.")
 

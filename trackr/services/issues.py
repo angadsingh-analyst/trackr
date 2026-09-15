@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from collections.abc import Sequence
 from typing import Literal, Mapping
 
@@ -14,7 +14,13 @@ from trackr.activity import changed_fields
 from trackr.constants import (
     ACTIVITY_ARCHIVED,
     ACTIVITY_CREATED,
+    ACTIVITY_DUE_DATE_CHANGED,
+    ACTIVITY_DUE_DATE_REMOVED,
+    ACTIVITY_DUE_DATE_SET,
     ACTIVITY_FIELD_CHANGED,
+    ACTIVITY_MILESTONE_ASSIGNED,
+    ACTIVITY_MILESTONE_CHANGED,
+    ACTIVITY_MILESTONE_REMOVED,
     ACTIVITY_RESTORED,
     CATEGORIES,
     DEFAULT_CATEGORY,
@@ -24,7 +30,8 @@ from trackr.constants import (
     STATUSES,
     TITLE_MAX_LENGTH,
 )
-from trackr.models import Issue, IssueActivity, IssueTag, utc_now
+from trackr.models import Issue, IssueActivity, IssueTag, Milestone, utc_now
+from trackr.planning import due_date_to_iso
 from trackr.services.relations import cleanup_issue_relations
 from trackr.services.subtasks import (
     cleanup_deleted_issue_hierarchy,
@@ -145,8 +152,10 @@ def create_issue(
     now: datetime | None = None,
     tag_ids: Sequence[int] = (),
     parent_issue_id: int | None = None,
+    due_date: date | None = None,
+    milestone_id: int | None = None,
 ) -> CreateResult:
-    """Insert an Issue, Created activity, optional tags, and parent. Does not commit."""
+    """Insert an Issue, Created activity, optional planning, tags, and parent."""
     error, cleaned = validate_issue_form(form_data)
     if error or cleaned is None:
         return CreateResult(status="invalid", error=error)
@@ -162,6 +171,15 @@ def create_issue(
             return CreateResult(
                 status="invalid",
                 error=failure.error or "Parent issue is invalid.",
+            )
+    if milestone_id is not None:
+        target = session.get(Milestone, milestone_id)
+        if target is None:
+            return CreateResult(status="invalid", error="Milestone was not found.")
+        if target.completed_at is not None:
+            return CreateResult(
+                status="invalid",
+                error="Completed milestones cannot receive new assignments.",
             )
 
     clock = _clock(now)
@@ -189,6 +207,24 @@ def create_issue(
     session.flush()
     if issue.id is None:
         return CreateResult(status="invalid", error="Unable to create issue.")
+    if due_date is not None or milestone_id is not None:
+        planning = set_issue_planning(
+            session,
+            issue.id,
+            due_date=due_date,
+            milestone_id=milestone_id,
+            now=clock,
+        )
+        if planning.status == "invalid":
+            return CreateResult(
+                status="invalid",
+                error=planning.error or "Planning details are invalid.",
+            )
+        if planning.status in ("missing", "invalid_state"):
+            return CreateResult(
+                status="invalid",
+                error="Unable to save planning details.",
+            )
     if tag_ids:
         tag_result = set_issue_tags(session, issue.id, tag_ids, now=clock)
         if tag_result.status != "updated":
@@ -207,6 +243,92 @@ def create_issue(
             )
     session.flush()
     return CreateResult(status="created", issue=issue)
+
+
+def set_issue_planning(
+    session: Session,
+    issue_id: int,
+    *,
+    due_date: date | None,
+    milestone_id: int | None,
+    now: datetime | None = None,
+) -> UpdateResult:
+    """Set due date and Milestone with semantic activity. Does not commit."""
+    issue = session.get(Issue, issue_id)
+    if issue is None:
+        return UpdateResult(status="missing")
+    if _is_archived(issue):
+        return UpdateResult(status="invalid_state", issue=issue)
+
+    target: Milestone | None = None
+    if milestone_id is not None:
+        target = session.get(Milestone, milestone_id)
+        if target is None:
+            return UpdateResult(
+                status="invalid",
+                error="Milestone was not found.",
+                issue=issue,
+            )
+        if target.completed_at is not None and issue.milestone_id != milestone_id:
+            return UpdateResult(
+                status="invalid",
+                error="Completed milestones cannot receive new assignments.",
+                issue=issue,
+            )
+
+    due_changed = issue.due_date != due_date
+    milestone_changed = issue.milestone_id != milestone_id
+    if not due_changed and not milestone_changed:
+        return UpdateResult(status="unchanged", issue=issue)
+
+    clock = _clock(now)
+    if due_changed:
+        old_iso = due_date_to_iso(issue.due_date)
+        new_iso = due_date_to_iso(due_date)
+        if issue.due_date is None:
+            event_type = ACTIVITY_DUE_DATE_SET
+        elif due_date is None:
+            event_type = ACTIVITY_DUE_DATE_REMOVED
+        else:
+            event_type = ACTIVITY_DUE_DATE_CHANGED
+        session.add(
+            IssueActivity(
+                issue_id=issue.id,
+                event_type=event_type,
+                old_value=old_iso,
+                new_value=new_iso,
+                created_at=clock,
+            )
+        )
+        issue.due_date = due_date
+    if milestone_changed:
+        previous = (
+            session.get(Milestone, issue.milestone_id)
+            if issue.milestone_id is not None
+            else None
+        )
+        old_name = previous.name if previous is not None else None
+        new_name = target.name if target is not None else None
+        if issue.milestone_id is None:
+            event_type = ACTIVITY_MILESTONE_ASSIGNED
+        elif milestone_id is None:
+            event_type = ACTIVITY_MILESTONE_REMOVED
+        else:
+            event_type = ACTIVITY_MILESTONE_CHANGED
+        session.add(
+            IssueActivity(
+                issue_id=issue.id,
+                event_type=event_type,
+                old_value=old_name,
+                new_value=new_name,
+                created_at=clock,
+            )
+        )
+        issue.milestone_id = milestone_id
+    issue.updated_at = clock
+    session.add(issue)
+    session.flush()
+    return UpdateResult(status="updated", issue=issue)
 
 
 def update_issue(

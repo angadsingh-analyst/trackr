@@ -163,6 +163,18 @@ def test_sort_priority(seeded_session):
     assert ranks == sorted(ranks)
 
 
+def test_sort_due_date_dated_first(seeded_session):
+    ids, rows = _query(
+        seeded_session, "", FILTER_ALL, FILTER_ALL, FILTER_ALL, FILTER_ALL, "Due date"
+    )
+    dated = [row for row in rows if row.due_date is not None]
+    undated = [row for row in rows if row.due_date is None]
+    assert [row.id for row in dated] + [row.id for row in undated] == ids
+    assert [row.due_date for row in dated] == sorted(row.due_date for row in dated)
+    assert all(row.due_date is not None for row in dated)
+    assert undated
+
+
 def test_saved_views(seeded_session):
     expected_counts = {
         "All": 28,

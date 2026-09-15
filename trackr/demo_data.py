@@ -11,6 +11,9 @@ from typing import NotRequired, TypedDict
 
 from trackr.constants import (
     ACTIVITY_ARCHIVED,
+    ACTIVITY_DUE_DATE_CHANGED,
+    ACTIVITY_DUE_DATE_SET,
+    ACTIVITY_MILESTONE_ASSIGNED,
     ACTIVITY_PARENT_SET,
     ACTIVITY_RELATION_ADDED,
     ACTIVITY_SUBTASK_ADDED,
@@ -29,7 +32,7 @@ from trackr.constants import (
     STATUSES,
 )
 
-DEMO_DATA_VERSION = "1.3"
+DEMO_DATA_VERSION = "1.4"
 ANCHOR_HOUR_UTC = 12
 BANNED_TITLE_PHRASES = ("test", "dummy", "crc", "edited", "title only")
 
@@ -91,6 +94,60 @@ DEMO_ISSUE_RELATIONS: tuple[tuple[int, int, int, str], ...] = (
     (7, 21, 4, RELATION_DUPLICATES),
 )
 
+# id, name, description, due_offset_days, completed_offset_days (None = active)
+DEMO_MILESTONES: tuple[tuple[int, str, str, int | None, int | None], ...] = (
+    (
+        1,
+        "Export Reliability",
+        "Finish the CSV export path so timezone, cancel, and session gaps stop losing files.",
+        -7,
+        None,
+    ),
+    (
+        2,
+        "Mobile & Accessibility",
+        "Clear overlapping navigation and clipped analytics labels on compact viewports.",
+        13,
+        None,
+    ),
+    (
+        3,
+        "Data Integrity",
+        "Close the backup, import, and midnight-filter gaps that corrupted operational data.",
+        -45,
+        -20,
+    ),
+)
+
+# issue_id -> milestone_id. #10 stays unassigned: assignee persistence is not an export story.
+DEMO_ISSUE_MILESTONES: dict[int, int] = {
+    2: 1,
+    11: 1,
+    16: 1,
+    26: 1,
+    27: 1,
+    3: 2,
+    9: 2,
+    17: 2,
+    7: 3,
+    13: 3,
+    29: 3,
+}
+
+# issue_id -> due date offset from the anchor calendar day.
+DEMO_ISSUE_DUE_DATES: dict[int, int] = {
+    1: -7,
+    27: -3,
+    4: 0,
+    19: 3,
+    2: 5,
+    10: 14,
+    13: -60,
+    12: -40,
+    29: -50,
+    30: -14,
+}
+
 
 class ActivityTemplate(TypedDict):
     days: int
@@ -136,6 +193,8 @@ class IssueSpec(TypedDict):
     updated_at: datetime
     resolved_at: datetime | None
     archived_at: datetime | None
+    due_date: date | None
+    milestone_id: int | None
     events: list[ActivitySpec]
 
 
@@ -238,10 +297,146 @@ def materialize(anchor: date) -> list[IssueSpec]:
                 "updated_at": _updated_at(created, events),
                 "resolved_at": _resolved_at(template["status"], events),
                 "archived_at": archived_at,
+                "due_date": None,
+                "milestone_id": None,
                 "events": events,
             }
         )
+    _apply_planning(issues, anchor)
     return issues
+
+
+def _append_planning_event(
+    spec: IssueSpec,
+    at: datetime,
+    event_type: str,
+    *,
+    old: str | None = None,
+    new: str | None = None,
+    before_archive: bool = False,
+) -> None:
+    event: ActivitySpec = {
+        "at": at,
+        "field": "",
+        "old": old,
+        "new": new,
+        "event_type": event_type,
+    }
+    if before_archive:
+        archive_index = next(
+            (
+                index
+                for index, item in enumerate(spec["events"])
+                if item.get("event_type") == ACTIVITY_ARCHIVED
+            ),
+            None,
+        )
+        if archive_index is None:
+            spec["events"].append(event)
+        else:
+            spec["events"].insert(archive_index, event)
+    else:
+        spec["events"].append(event)
+    spec["updated_at"] = _updated_at(spec["created_at"], spec["events"])
+
+
+def _apply_planning(issues: list[IssueSpec], anchor: date) -> None:
+    """Attach canonical due dates, milestone FKs, and 10 planning activity rows."""
+    by_id = {spec["id"]: spec for spec in issues}
+    for issue_id, offset in DEMO_ISSUE_DUE_DATES.items():
+        by_id[issue_id]["due_date"] = anchor + timedelta(days=offset)
+    for issue_id, milestone_id in DEMO_ISSUE_MILESTONES.items():
+        by_id[issue_id]["milestone_id"] = milestone_id
+
+    issue1 = by_id[1]
+    last1 = issue1["events"][-1]["at"]
+    _append_planning_event(
+        issue1,
+        last1 + timedelta(minutes=20),
+        ACTIVITY_DUE_DATE_SET,
+        new=(anchor + timedelta(days=DEMO_ISSUE_DUE_DATES[1])).isoformat(),
+    )
+
+    issue27 = by_id[27]
+    last27 = issue27["events"][-1]["at"]
+    _append_planning_event(
+        issue27,
+        last27 + timedelta(minutes=10),
+        ACTIVITY_DUE_DATE_SET,
+        new=(anchor + timedelta(days=DEMO_ISSUE_DUE_DATES[27])).isoformat(),
+    )
+    _append_planning_event(
+        issue27,
+        last27 + timedelta(minutes=15),
+        ACTIVITY_MILESTONE_ASSIGNED,
+        new="Export Reliability",
+    )
+
+    issue2 = by_id[2]
+    last2 = issue2["events"][-1]["at"]
+    _append_planning_event(
+        issue2,
+        last2 + timedelta(minutes=10),
+        ACTIVITY_MILESTONE_ASSIGNED,
+        new="Export Reliability",
+    )
+    _append_planning_event(
+        issue2,
+        last2 + timedelta(minutes=15),
+        ACTIVITY_DUE_DATE_CHANGED,
+        old=(anchor + timedelta(days=2)).isoformat(),
+        new=(anchor + timedelta(days=DEMO_ISSUE_DUE_DATES[2])).isoformat(),
+    )
+
+    issue4 = by_id[4]
+    last4 = issue4["events"][-1]["at"]
+    _append_planning_event(
+        issue4,
+        last4 + timedelta(minutes=15),
+        ACTIVITY_DUE_DATE_SET,
+        new=(anchor + timedelta(days=DEMO_ISSUE_DUE_DATES[4])).isoformat(),
+    )
+
+    issue19 = by_id[19]
+    last19 = issue19["events"][-1]["at"]
+    _append_planning_event(
+        issue19,
+        last19 + timedelta(minutes=15),
+        ACTIVITY_DUE_DATE_SET,
+        new=(anchor + timedelta(days=DEMO_ISSUE_DUE_DATES[19])).isoformat(),
+    )
+
+    issue3 = by_id[3]
+    last3 = issue3["events"][-1]["at"]
+    _append_planning_event(
+        issue3,
+        last3 + timedelta(minutes=20),
+        ACTIVITY_MILESTONE_ASSIGNED,
+        new="Mobile & Accessibility",
+    )
+
+    issue13 = by_id[13]
+    last13 = issue13["events"][-1]["at"]
+    _append_planning_event(
+        issue13,
+        last13 + timedelta(minutes=10),
+        ACTIVITY_DUE_DATE_SET,
+        new=(anchor + timedelta(days=DEMO_ISSUE_DUE_DATES[13])).isoformat(),
+    )
+
+    issue29 = by_id[29]
+    resolve_at = next(
+        event["at"]
+        for event in issue29["events"]
+        if event["field"] == "status" and event["new"] == "Resolved"
+    )
+    _append_planning_event(
+        issue29,
+        resolve_at + timedelta(minutes=20),
+        ACTIVITY_MILESTONE_ASSIGNED,
+        new="Data Integrity",
+        before_archive=True,
+    )
 
 
 def validate_dataset(issues: list[IssueSpec], *, anchor: date | None = None) -> None:
@@ -349,6 +544,57 @@ def validate_dataset(issues: list[IssueSpec], *, anchor: date | None = None) -> 
         if key in seen_relations:
             raise ValueError("duplicate relation")
         seen_relations.add(key)
+
+    milestone_ids = {row[0] for row in DEMO_MILESTONES}
+    if len(milestone_ids) != len(DEMO_MILESTONES):
+        raise ValueError("duplicate milestone IDs")
+    if len(DEMO_MILESTONES) != 3:
+        raise ValueError("expected three milestones")
+    if sum(1 for row in DEMO_MILESTONES if row[4] is None) != 2:
+        raise ValueError("expected two active milestones")
+    if sum(1 for row in DEMO_MILESTONES if row[4] is not None) != 1:
+        raise ValueError("expected one completed milestone")
+
+    for issue_id, milestone_id in DEMO_ISSUE_MILESTONES.items():
+        if issue_id not in by_id:
+            raise ValueError("milestone assignment references a missing issue")
+        if milestone_id not in milestone_ids:
+            raise ValueError("milestone assignment references a missing milestone")
+    for issue_id in DEMO_ISSUE_DUE_DATES:
+        if issue_id not in by_id:
+            raise ValueError("due date references a missing issue")
+    for spec in issues:
+        expected_due = None
+        if spec["id"] in DEMO_ISSUE_DUE_DATES and anchor is not None:
+            expected_due = anchor + timedelta(days=DEMO_ISSUE_DUE_DATES[spec["id"]])
+        elif spec["id"] in DEMO_ISSUE_DUE_DATES:
+            expected_due = spec["due_date"]
+        if spec["id"] in DEMO_ISSUE_DUE_DATES:
+            if spec["due_date"] is None:
+                raise ValueError(f"missing due date on issue {spec['id']}")
+            if not isinstance(spec["due_date"], date):
+                raise ValueError(f"due_date must be a date: {spec['title']}")
+            if expected_due is not None and spec["due_date"] != expected_due:
+                raise ValueError(f"due date mismatch on issue {spec['id']}")
+        elif spec["due_date"] is not None:
+            raise ValueError(f"unexpected due date on issue {spec['id']}")
+        expected_milestone = DEMO_ISSUE_MILESTONES.get(spec["id"])
+        if spec["milestone_id"] != expected_milestone:
+            raise ValueError(f"unexpected milestone on issue {spec['id']}")
+
+    planning_events = sum(
+        1
+        for spec in issues
+        for event in spec["events"]
+        if event.get("event_type")
+        in {
+            ACTIVITY_DUE_DATE_SET,
+            ACTIVITY_DUE_DATE_CHANGED,
+            ACTIVITY_MILESTONE_ASSIGNED,
+        }
+    )
+    if planning_events != 10:
+        raise ValueError("expected 10 planning activity rows")
 
 
 # 30-issue Trackr product workspace. Offsets are relative to the anchor date.

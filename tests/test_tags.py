@@ -491,7 +491,8 @@ def test_tag_activity_display_hides_ids():
 
 
 def test_csv_tags_column_empty_single_multiple_filtered(seeded_session):
-    assert CSV_COLUMNS[-1] == "Tags"
+    assert CSV_COLUMNS[-3] == "Tags"
+    assert CSV_COLUMNS[-1] == "Milestone"
     tags_map = tags_by_issue_ids(seeded_session, [4, 8, 3])
     rows = [
         seeded_session.get(Issue, 4),
@@ -500,8 +501,9 @@ def test_csv_tags_column_empty_single_multiple_filtered(seeded_session):
     ]
     text = issues_csv(rows, tags_map)
     parsed = list(csv.reader(io.StringIO(text)))
-    assert parsed[0][-1] == "Tags"
-    cells = {int(row[0]): row[-1] for row in parsed[1:]}
+    tag_index = parsed[0].index("Tags")
+    assert parsed[0][tag_index] == "Tags"
+    cells = {int(row[0]): row[tag_index] for row in parsed[1:]}
     assert cells[4] == ""
     assert cells[8] == "Regression"
     assert cells[3] == "Accessibility; Mobile"
@@ -548,7 +550,7 @@ def test_demo_tag_counts_and_stable_ids(seeded_session):
     assert len(issues) == 30
     assert len(tags) == 7
     assert len(links) == 24
-    assert len(activity) == 92
+    assert len(activity) == 102
     assert {(tag.id, tag.name) for tag in tags} == set(DEMO_TAGS)
     assert {(link.issue_id, link.tag_id) for link in links} == set(DEMO_ISSUE_TAGS)
     untagged = {

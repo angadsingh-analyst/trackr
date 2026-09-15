@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from sqlalchemy import text, update
@@ -16,7 +16,13 @@ from sqlmodel import Session, create_engine, delete
 from trackr.constants import (
     ACTIVITY_ARCHIVED,
     ACTIVITY_CREATED,
+    ACTIVITY_DUE_DATE_CHANGED,
+    ACTIVITY_DUE_DATE_REMOVED,
+    ACTIVITY_DUE_DATE_SET,
     ACTIVITY_FIELD_CHANGED,
+    ACTIVITY_MILESTONE_ASSIGNED,
+    ACTIVITY_MILESTONE_CHANGED,
+    ACTIVITY_MILESTONE_REMOVED,
     ACTIVITY_PARENT_REMOVED,
     ACTIVITY_PARENT_SET,
     ACTIVITY_RELATION_ADDED,
@@ -31,6 +37,7 @@ from trackr.demo_data import (
     DEMO_ISSUE_PARENTS,
     DEMO_ISSUE_RELATIONS,
     DEMO_ISSUE_TAGS,
+    DEMO_MILESTONES,
     DEMO_TAGS,
     IssueSpec,
     anchor_datetime,
@@ -39,7 +46,7 @@ from trackr.demo_data import (
     validate_dataset,
     was_reopened,
 )
-from trackr.models import Issue, IssueActivity, IssueRelation, IssueTag, Tag
+from trackr.models import Issue, IssueActivity, IssueRelation, IssueTag, Milestone, Tag
 
 ROOT = Path(__file__).resolve().parents[1]
 SQLITE_URL = "sqlite:///trackr.db"
@@ -100,6 +107,7 @@ def summarize_dataset(issues: list[IssueSpec], anchor: date) -> dict:
         "issue_tags": len(DEMO_ISSUE_TAGS),
         "relations": len(DEMO_ISSUE_RELATIONS),
         "subtasks": len(DEMO_ISSUE_PARENTS),
+        "milestones": len(DEMO_MILESTONES),
         "activity": activity,
         "status": Counter(spec["status"] for spec in issues),
         "priority": Counter(spec["priority"] for spec in issues),
@@ -119,6 +127,7 @@ def print_dry_run(summary: dict) -> None:
     print(f"Issue tags: {summary['issue_tags']}")
     print(f"Relations: {summary['relations']}")
     print(f"Subtasks: {summary['subtasks']}")
+    print(f"Milestones: {summary['milestones']}")
     print(f"Activity events: {summary['activity']}")
     print(
         "Statuses: "
@@ -149,7 +158,9 @@ def print_dry_run(summary: dict) -> None:
     print(f"Oldest unresolved: {oldest_label}")
 
 
-def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, int]:
+def seed_into_session(
+    session: Session, issues: list[IssueSpec], anchor: date
+) -> tuple[int, int]:
     """Insert a materialized dataset. Caller owns the transaction."""
     tag_created = min(spec["created_at"] for spec in issues)
     for tag_id, name in DEMO_TAGS:
@@ -159,6 +170,31 @@ def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, i
                 name=name,
                 normalized_name=name.casefold(),
                 created_at=tag_created,
+            )
+        )
+    session.flush()
+    for (
+        milestone_id,
+        name,
+        description,
+        due_offset,
+        completed_offset,
+    ) in DEMO_MILESTONES:
+        due_date = (
+            anchor + timedelta(days=due_offset) if due_offset is not None else None
+        )
+        completed_at = None
+        if completed_offset is not None:
+            completed_at = anchor_datetime(anchor + timedelta(days=completed_offset))
+        session.add(
+            Milestone(
+                id=milestone_id,
+                name=name,
+                description=description,
+                due_date=due_date,
+                completed_at=completed_at,
+                created_at=tag_created,
+                updated_at=completed_at or tag_created,
             )
         )
     session.flush()
@@ -176,6 +212,8 @@ def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, i
             updated_at=spec["updated_at"],
             resolved_at=spec["resolved_at"],
             archived_at=spec["archived_at"],
+            due_date=spec["due_date"],
+            milestone_id=spec["milestone_id"],
         )
         session.add(issue)
         session.flush()
@@ -214,6 +252,23 @@ def seed_into_session(session: Session, issues: list[IssueSpec]) -> tuple[int, i
                         issue_id=spec["id"],
                         event_type=ACTIVITY_TAG_REMOVED,
                         old_value=event["old"],
+                        created_at=event["at"],
+                    )
+                )
+            elif event_type in {
+                ACTIVITY_DUE_DATE_SET,
+                ACTIVITY_DUE_DATE_CHANGED,
+                ACTIVITY_DUE_DATE_REMOVED,
+                ACTIVITY_MILESTONE_ASSIGNED,
+                ACTIVITY_MILESTONE_CHANGED,
+                ACTIVITY_MILESTONE_REMOVED,
+            }:
+                session.add(
+                    IssueActivity(
+                        issue_id=spec["id"],
+                        event_type=event_type,
+                        old_value=event["old"],
+                        new_value=event["new"],
                         created_at=event["at"],
                     )
                 )
@@ -284,7 +339,7 @@ def _reset_sequences_before(session: Session, dialect: str) -> None:
             session.execute(
                 text(
                     "DELETE FROM sqlite_sequence WHERE name IN "
-                    "('issue', 'issueactivity', 'tag', 'issuerelation')"
+                    "('issue', 'issueactivity', 'tag', 'issuerelation', 'milestone')"
                 )
             )
     elif dialect == "postgresql":
@@ -296,6 +351,7 @@ def _reset_sequences_before(session: Session, dialect: str) -> None:
         session.execute(
             text("ALTER SEQUENCE IF EXISTS issuerelation_id_seq RESTART WITH 1")
         )
+        session.execute(text("ALTER SEQUENCE IF EXISTS milestone_id_seq RESTART WITH 1"))
 
 
 def _reset_sequences_after(session: Session, dialect: str) -> None:
@@ -310,7 +366,7 @@ def _reset_sequences_after(session: Session, dialect: str) -> None:
             session.execute(
                 text(
                     "DELETE FROM sqlite_sequence WHERE name IN "
-                    "('issue', 'issueactivity', 'tag', 'issuerelation')"
+                    "('issue', 'issueactivity', 'tag', 'issuerelation', 'milestone')"
                 )
             )
             session.execute(
@@ -335,6 +391,12 @@ def _reset_sequences_after(session: Session, dialect: str) -> None:
                 text(
                     "INSERT INTO sqlite_sequence(name, seq) "
                     "SELECT 'issuerelation', COALESCE(MAX(id), 0) FROM issuerelation"
+                )
+            )
+            session.execute(
+                text(
+                    "INSERT INTO sqlite_sequence(name, seq) "
+                    "SELECT 'milestone', COALESCE(MAX(id), 0) FROM milestone"
                 )
             )
     elif dialect == "postgresql":
@@ -366,21 +428,29 @@ def _reset_sequences_after(session: Session, dialect: str) -> None:
                 "COALESCE((SELECT MAX(id) FROM issuerelation), 1))"
             )
         )
+        session.execute(
+            text(
+                "SELECT setval("
+                "pg_get_serial_sequence('milestone', 'id'), "
+                "COALESCE((SELECT MAX(id) FROM milestone), 1))"
+            )
+        )
 
 
 def reset_and_seed(
-    session: Session, dialect: str, issues: list[IssueSpec]
+    session: Session, dialect: str, issues: list[IssueSpec], anchor: date
 ) -> tuple[int, int]:
     try:
         session.exec(delete(IssueRelation))
-        session.exec(update(Issue).values(parent_issue_id=None))
+        session.exec(update(Issue).values(parent_issue_id=None, milestone_id=None))
         session.exec(delete(IssueTag))
         session.exec(delete(IssueActivity))
         session.exec(delete(Issue))
+        session.exec(delete(Milestone))
         session.exec(delete(Tag))
         _reset_sequences_before(session, dialect)
         session.flush()
-        counts = seed_into_session(session, issues)
+        counts = seed_into_session(session, issues, anchor)
         _reset_sequences_after(session, dialect)
         session.commit()
         return counts
@@ -389,7 +459,7 @@ def reset_and_seed(
         raise
 
 
-def apply_target(target: str, issues: list[IssueSpec]) -> tuple[int, int]:
+def apply_target(target: str, issues: list[IssueSpec], anchor: date) -> tuple[int, int]:
     engine, label = _engine(target)
     print(f"Applying demo dataset to {label}.")
     try:
@@ -398,6 +468,7 @@ def apply_target(target: str, issues: list[IssueSpec]) -> tuple[int, int]:
                 session,
                 "sqlite" if label == "SQLite" else "postgresql",
                 issues,
+                anchor,
             )
         return counts
     finally:
@@ -471,7 +542,7 @@ def main() -> None:
 
     targets = ("sqlite", "postgres") if args.target == "both" else (args.target,)
     for target in targets:
-        issue_count, activity = apply_target(target, issues)
+        issue_count, activity = apply_target(target, issues, anchor)
         print(f"Seeded {issue_count} issues and {activity} activity rows.")
 
 

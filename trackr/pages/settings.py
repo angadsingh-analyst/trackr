@@ -11,6 +11,7 @@ _HIGHLIGHTS = (
     "Operational analytics",
     "Saved views",
     "CSV export",
+    "Due dates & milestones",
 )
 
 

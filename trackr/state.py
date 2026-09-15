@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import TypedDict
 
 import reflex as rx
@@ -47,6 +47,7 @@ from trackr.constants import (
     DEFAULT_STATUS,
     FILTER_ALL,
     MAX_TAGS_PER_ISSUE,
+    NO_MILESTONE_LABEL,
     RELATION_DISPLAY_BLOCKED_BY,
     RELATION_DISPLAY_BLOCKS,
     RELATION_DISPLAY_DUPLICATED_BY,
@@ -56,6 +57,8 @@ from trackr.constants import (
     SCOPE_ARCHIVED,
     STATUSES,
     TAG_SELECT_PLACEHOLDER,
+    TIMELINE_CATEGORIES,
+    TIMELINE_CATEGORY_ALL,
     UNKNOWN_TAG_LABEL,
     VISIBLE_ISSUE_TAG_CHIPS,
 )
@@ -71,8 +74,31 @@ from trackr.issues_filters import (
 )
 from trackr.issue_csv import issues_csv
 from trackr.issue_search import description_match_parts, split_match
-from trackr.models import Issue, IssueActivity, Tag, utc_now
+from trackr.models import Issue, IssueActivity, Milestone, Tag, utc_now
+from trackr.planning import (
+    calendar_today,
+    filter_activity_rows,
+    flatten_timeline_groups,
+    format_due_label,
+    group_activity_rows,
+    issue_due_state,
+    milestone_due_state,
+    parse_iso_date,
+    timeline_empty_text,
+)
 from trackr.queries.issues import filtered_issue_statement, scope_exists_statement
+from trackr.queries.milestones import (
+    completed_option,
+    dashboard_planning_counts,
+    issues_for_milestone,
+    milestone_by_id,
+    milestone_issue_rows,
+    milestone_list_rows,
+    milestone_options as load_milestone_options,
+    milestone_progress,
+    milestones_by_ids,
+    next_active_milestone,
+)
 from trackr.queries.relations import RelatedIssueRow, relations_for_issue
 from trackr.queries.subtasks import (
     SubtaskRow,
@@ -86,9 +112,16 @@ from trackr.services.issues import (
     create_issue as persist_new_issue,
     delete_issue as persist_delete_issue,
     restore_issue as persist_restore_issue,
+    set_issue_planning as persist_set_planning,
     update_issue as persist_update_issue,
     update_issue_status as persist_update_issue_status,
     validate_issue_form,
+)
+from trackr.services.milestones import (
+    complete_milestone as persist_complete_milestone,
+    create_milestone as persist_create_milestone,
+    reopen_milestone as persist_reopen_milestone,
+    update_milestone as persist_update_milestone,
 )
 from trackr.services.relations import (
     create_issue_relation as persist_create_relation,
@@ -106,6 +139,7 @@ logger = logging.getLogger(__name__)
 
 RECENT_ISSUE_LIMIT = 5
 ISSUE_DETAIL_ROUTE = "/issues/[issue_id]"
+MILESTONE_DETAIL_ROUTE = "/milestones/[milestone_id]"
 
 
 class TagChip(TypedDict):
@@ -139,6 +173,10 @@ class IssueRow(TypedDict):
     visible_tags: list[TagChip]
     tag_overflow: int
     tag_names: str
+    due_label: str
+    due_state: str
+    milestone_id: int
+    milestone_name: str
 
 
 class IssueFormData(TypedDict):
@@ -160,8 +198,8 @@ class IssueOption(TypedDict):
     status: str
 
 
-def _format_date(value: datetime | None) -> str:
-    if not value:
+def _format_date(value: datetime | date | None) -> str:
+    if value is None:
         return ""
     # Avoid POSIX-only strftime flags such as %-d; they raise on Windows.
     return f"{value.day} {value.strftime('%b %Y')}"
@@ -207,7 +245,11 @@ def _tag_chips(tags: list[Tag]) -> list[TagChip]:
 
 
 def _to_issue_row(
-    issue: Issue, search_query: str = "", tags: list[Tag] | None = None
+    issue: Issue,
+    search_query: str = "",
+    tags: list[Tag] | None = None,
+    milestone_name: str = "",
+    today: date | None = None,
 ) -> IssueRow:
     query = search_query.strip()
     title_prefix, title_hit, title_suffix = issue.title, "", ""
@@ -220,6 +262,9 @@ def _to_issue_row(
                 description_match_parts(issue.description, query)
             )
     chips = _tag_chips(tags or [])
+    due_state = issue_due_state(
+        issue.due_date, issue.status, issue.archived_at, today
+    )
     return {
         "id": issue.id or 0,
         "title": issue.title,
@@ -242,6 +287,10 @@ def _to_issue_row(
         "visible_tags": chips[:VISIBLE_ISSUE_TAG_CHIPS],
         "tag_overflow": max(0, len(chips) - VISIBLE_ISSUE_TAG_CHIPS),
         "tag_names": ", ".join(chip["name"] for chip in chips),
+        "due_label": format_due_label(issue.due_date, due_state),
+        "due_state": due_state,
+        "milestone_id": issue.milestone_id or 0,
+        "milestone_name": milestone_name,
     }
 
 
@@ -267,6 +316,11 @@ class AppState(rx.State):
     dashboard_pulse_text: str = ""
     dashboard_oldest_unresolved_age: float | None = None
     dashboard_reopened_count: int = 0
+    dashboard_overdue_count: int = 0
+    dashboard_due_soon_count: int = 0
+    dashboard_next_milestone_id: int = 0
+    dashboard_next_milestone_name: str = ""
+    dashboard_next_milestone_due: str = ""
     show_create_issue: bool = False
     form_error: str = ""
     show_edit_issue: bool = False
@@ -277,6 +331,13 @@ class AppState(rx.State):
     edit_priority: str = DEFAULT_PRIORITY
     edit_category: str = DEFAULT_CATEGORY
     edit_assignee: str = ""
+    edit_due_date: str = ""
+    edit_milestone_label: str = NO_MILESTONE_LABEL
+    edit_milestone_id: int | None = None
+    create_due_date: str = ""
+    create_milestone_label: str = NO_MILESTONE_LABEL
+    create_milestone_id: int | None = None
+    milestone_select_options: list[dict] = []
     edit_form_error: str = ""
     show_delete_issue: bool = False
     delete_issue_id: int | None = None
@@ -358,6 +419,34 @@ class AppState(rx.State):
     detail_rel_relates_to: list[RelatedIssueRow] = []
     detail_rel_duplicates: list[RelatedIssueRow] = []
     detail_rel_duplicated_by: list[RelatedIssueRow] = []
+    detail_due_label: str = ""
+    detail_due_state: str = ""
+    detail_milestone_id: int = 0
+    detail_milestone_name: str = ""
+    detail_timeline_filter: str = TIMELINE_CATEGORY_ALL
+    milestones_loaded: bool = False
+    active_milestone_rows: list[dict] = []
+    completed_milestone_rows: list[dict] = []
+    show_create_milestone: bool = False
+    show_edit_milestone: bool = False
+    milestone_form_error: str = ""
+    milestone_name_draft: str = ""
+    milestone_description_draft: str = ""
+    milestone_due_draft: str = ""
+    editing_milestone_id: int | None = None
+    is_saving_milestone: bool = False
+    milestone_detail_found: bool = False
+    milestone_detail_loading: bool = True
+    milestone_detail_id: int = 0
+    milestone_detail_name: str = ""
+    milestone_detail_description: str = ""
+    milestone_detail_due_label: str = ""
+    milestone_detail_due_state: str = ""
+    milestone_detail_is_completed: bool = False
+    milestone_detail_completed_at: str = ""
+    milestone_detail_progress: str = ""
+    milestone_detail_active_issues: list[dict] = []
+    milestone_detail_archived_issues: list[dict] = []
     creating_subtask: bool = False
     create_parent_issue_id: int | None = None
     show_add_relation: bool = False
@@ -387,6 +476,8 @@ class AppState(rx.State):
         path = self.router.url.path
         if path == "/issues" or path.startswith("/issues/"):
             return "Issues"
+        if path == "/milestones" or path.startswith("/milestones/"):
+            return "Milestones"
         titles = {
             "/": "Dashboard",
             "/analytics": "Analytics",
@@ -644,6 +735,20 @@ class AppState(rx.State):
             trend = created_vs_resolved(session)
             reopened = reopened_issue_count(session)
             unresolved_priorities = unresolved_priority_counts(session)
+            today = calendar_today()
+            overdue_count, due_soon_count = dashboard_planning_counts(session, today)
+            next_milestone = next_active_milestone(session)
+            recent_names = {
+                milestone_id: milestone.name
+                for milestone_id, milestone in milestones_by_ids(
+                    session,
+                    [
+                        issue.milestone_id
+                        for issue in recent_records
+                        if issue.milestone_id is not None
+                    ],
+                ).items()
+            }
 
         unresolved_total = open_count + in_progress_count
         self.open_issues = str(open_count)
@@ -672,12 +777,34 @@ class AppState(rx.State):
             for row in unresolved_priorities
         ]
         self.dashboard_avg_resolution_hours = avg_hours
-        self.recent_issues = [_to_issue_row(issue) for issue in recent_records]
+        self.recent_issues = [
+            _to_issue_row(
+                issue,
+                milestone_name=recent_names.get(issue.milestone_id or 0, ""),
+                today=today,
+            )
+            for issue in recent_records
+        ]
         self.needs_attention = attention
         self.dashboard_recent_activity = activity
         self.dashboard_created_vs_resolved = trend
         self.dashboard_oldest_unresolved_age = oldest_age
         self.dashboard_reopened_count = reopened
+        self.dashboard_overdue_count = overdue_count
+        self.dashboard_due_soon_count = due_soon_count
+        if next_milestone is None or next_milestone.id is None:
+            self.dashboard_next_milestone_id = 0
+            self.dashboard_next_milestone_name = ""
+            self.dashboard_next_milestone_due = ""
+        else:
+            self.dashboard_next_milestone_id = next_milestone.id
+            self.dashboard_next_milestone_name = next_milestone.name
+            next_state = milestone_due_state(
+                next_milestone.due_date, next_milestone.completed_at, today
+            )
+            self.dashboard_next_milestone_due = format_due_label(
+                next_milestone.due_date, next_state
+            )
         self.dashboard_pulse_text = pulse_text(
             total,
             unresolved_total,
@@ -708,6 +835,18 @@ class AppState(rx.State):
             issue_ids = [issue.id for issue in records if issue.id is not None]
             tags_map = tags_by_issue_ids(session, issue_ids)
             self.tag_options = _tag_chips(list_tags(session))
+            milestone_names = {
+                milestone_id: milestone.name
+                for milestone_id, milestone in milestones_by_ids(
+                    session,
+                    [
+                        issue.milestone_id
+                        for issue in records
+                        if issue.milestone_id is not None
+                    ],
+                ).items()
+            }
+            today = calendar_today()
 
         self.has_issues = existing_id is not None
         self.issues = [
@@ -715,6 +854,8 @@ class AppState(rx.State):
                 issue,
                 self.search_query,
                 tags_map.get(issue.id or 0, []),
+                milestone_names.get(issue.milestone_id or 0, ""),
+                today,
             )
             for issue in records
         ]
@@ -751,6 +892,11 @@ class AppState(rx.State):
         self.detail_rel_relates_to = []
         self.detail_rel_duplicates = []
         self.detail_rel_duplicated_by = []
+        self.detail_due_label = ""
+        self.detail_due_state = ""
+        self.detail_milestone_id = 0
+        self.detail_milestone_name = ""
+        self.detail_timeline_filter = TIMELINE_CATEGORY_ALL
 
     def load_issue_detail(self):
         """Load one issue from the database using the dynamic route id."""
@@ -803,6 +949,22 @@ class AppState(rx.State):
             self.detail_activity = [
                 to_activity_row(row, _format_datetime) for row in records
             ]
+            self.detail_timeline_filter = TIMELINE_CATEGORY_ALL
+            today = calendar_today()
+            due_state = issue_due_state(
+                issue.due_date, issue.status, issue.archived_at, today
+            )
+            self.detail_due_label = format_due_label(issue.due_date, due_state)
+            self.detail_due_state = due_state
+            if issue.milestone_id is None:
+                self.detail_milestone_id = 0
+                self.detail_milestone_name = ""
+            else:
+                milestone = session.get(Milestone, issue.milestone_id)
+                self.detail_milestone_id = issue.milestone_id
+                self.detail_milestone_name = (
+                    milestone.name if milestone is not None else ""
+                )
             self.detail_insight = issue_insight_text(issue, records, utc_now())
             parent_row = parent_for_issue(session, issue)
             if parent_row is None:
@@ -913,6 +1075,31 @@ class AppState(rx.State):
     @rx.var
     def show_board_resolved(self) -> bool:
         return "Resolved" in visible_board_columns(self.status_filter)
+
+    @rx.var
+    def detail_timeline_items(self) -> list[dict]:
+        rows = filter_activity_rows(
+            self.detail_activity, self.detail_timeline_filter
+        )
+        return flatten_timeline_groups(group_activity_rows(rows))
+
+    @rx.var
+    def detail_timeline_empty_text(self) -> str:
+        return timeline_empty_text(self.detail_timeline_filter)
+
+    @rx.var
+    def milestone_option_labels(self) -> list[str]:
+        return [NO_MILESTONE_LABEL] + [
+            str(item.get("label") or "") for item in self.milestone_select_options
+        ]
+
+    @rx.var
+    def create_milestone_labels(self) -> list[str]:
+        return self.milestone_option_labels
+
+    @rx.var
+    def edit_milestone_labels(self) -> list[str]:
+        return self.milestone_option_labels
 
     @rx.var
     def tag_filter_items(self) -> list[str]:
@@ -1152,11 +1339,22 @@ class AppState(rx.State):
             )
             issue_ids = [issue.id for issue in records if issue.id is not None]
             tags_map = tags_by_issue_ids(session, issue_ids)
+            milestone_names = {
+                milestone_id: milestone.name
+                for milestone_id, milestone in milestones_by_ids(
+                    session,
+                    [
+                        issue.milestone_id
+                        for issue in records
+                        if issue.milestone_id is not None
+                    ],
+                ).items()
+            }
         if not records:
             return
         filename = f"trackr_issues_{utc_now().strftime('%Y-%m-%d')}.csv"
         return rx.download(
-            data=issues_csv(records, tags_map),
+            data=issues_csv(records, tags_map, milestone_names),
             filename=filename,
             mime_type="text/csv",
         )
@@ -1176,7 +1374,11 @@ class AppState(rx.State):
         self.create_tag_ids = []
         self.create_tag_draft = ""
         self.create_tag_error = ""
+        self.create_due_date = ""
+        self.create_milestone_label = NO_MILESTONE_LABEL
+        self.create_milestone_id = None
         self._refresh_tag_options()
+        self._refresh_milestone_options()
         self.show_create_issue = True
 
     def open_create_issue(self):
@@ -1282,6 +1484,11 @@ class AppState(rx.State):
         if error or cleaned is None:
             self.form_error = error or "Unable to create issue."
             return
+        try:
+            self._parse_due_date(self.create_due_date)
+        except ValueError:
+            self.form_error = "Due date is invalid."
+            return
 
         self.is_creating_issue = True
         yield
@@ -1293,6 +1500,8 @@ class AppState(rx.State):
                         cleaned,
                         tag_ids=self.create_tag_ids,
                         parent_issue_id=self.create_parent_issue_id,
+                        due_date=self._parse_due_date(self.create_due_date),
+                        milestone_id=self.create_milestone_id,
                     )
                     if result.status == "invalid":
                         session.rollback()
@@ -1308,6 +1517,9 @@ class AppState(rx.State):
             self.create_tag_ids = []
             self.create_tag_draft = ""
             self.create_tag_error = ""
+            self.create_due_date = ""
+            self.create_milestone_label = NO_MILESTONE_LABEL
+            self.create_milestone_id = None
             self.show_create_issue = False
             created_subtask = self.creating_subtask
             self.creating_subtask = False
@@ -1635,6 +1847,12 @@ class AppState(rx.State):
             if issue.id is not None:
                 tags = tags_by_issue_ids(session, [issue.id]).get(issue.id, [])
             self.tag_options = _tag_chips(list_tags(session))
+            current_options = load_milestone_options(session)
+            if issue.milestone_id is not None:
+                current = session.get(Milestone, issue.milestone_id)
+                if current is not None and current.completed_at is not None:
+                    current_options = current_options + [completed_option(current)]
+            self.milestone_select_options = current_options
 
         self.edit_issue_id = issue.id
         self.edit_title = issue.title
@@ -1643,6 +1861,13 @@ class AppState(rx.State):
         self.edit_priority = issue.priority
         self.edit_category = issue.category
         self.edit_assignee = issue.assignee or ""
+        self.edit_due_date = issue.due_date.isoformat() if issue.due_date else ""
+        if issue.milestone_id is None:
+            self.edit_milestone_id = None
+            self.edit_milestone_label = NO_MILESTONE_LABEL
+        else:
+            self.edit_milestone_id = issue.milestone_id
+            self.edit_milestone_label = self._milestone_label_for_id(issue.milestone_id)
         self.edit_tag_ids = [tag.id for tag in tags if tag.id is not None]
         self.edit_tag_draft = ""
         self.edit_tag_error = ""
@@ -1678,6 +1903,28 @@ class AppState(rx.State):
     def set_edit_assignee(self, value: str):
         self.edit_assignee = value
 
+    def set_create_due_date(self, value: str):
+        self.create_due_date = value
+        self.form_error = ""
+
+    def set_edit_due_date(self, value: str):
+        self.edit_due_date = value
+        self.edit_form_error = ""
+
+    def set_create_milestone_label(self, label: str):
+        self.create_milestone_label = label
+        self.create_milestone_id = self._milestone_id_for_label(label)
+        self.form_error = ""
+
+    def set_edit_milestone_label(self, label: str):
+        self.edit_milestone_label = label
+        self.edit_milestone_id = self._milestone_id_for_label(label)
+        self.edit_form_error = ""
+
+    def set_detail_timeline_filter(self, category: str):
+        if category in TIMELINE_CATEGORIES:
+            self.detail_timeline_filter = category
+
     def save_issue(self):
         """Validate edit fields, update the Issue row, and reload the list."""
         if self.is_saving_issue:
@@ -1697,6 +1944,11 @@ class AppState(rx.State):
         error, cleaned = validate_issue_form(form_data)
         if error or cleaned is None:
             self.edit_form_error = error or "Unable to save changes."
+            return
+        try:
+            due_date = self._parse_due_date(self.edit_due_date)
+        except ValueError:
+            self.edit_form_error = "Due date is invalid."
             return
 
         if self.edit_issue_id is None:
@@ -1719,6 +1971,31 @@ class AppState(rx.State):
                     if result.status in ("missing", "invalid_state"):
                         pass
                     else:
+                        planning = persist_set_planning(
+                            session,
+                            self.edit_issue_id,
+                            due_date=due_date,
+                            milestone_id=self.edit_milestone_id,
+                            now=clock,
+                        )
+                        if planning.status == "invalid":
+                            session.rollback()
+                            self.edit_form_error = (
+                                planning.error or "Unable to save changes."
+                            )
+                            return
+                        if planning.status == "invalid_state":
+                            result = result.__class__(
+                                status="invalid_state", issue=planning.issue
+                            )
+                        elif (
+                            result.status == "unchanged"
+                            and planning.status == "updated"
+                        ):
+                            result = result.__class__(
+                                status="updated", issue=planning.issue
+                            )
+                    if result.status not in ("missing", "invalid_state"):
                         tag_result = set_issue_tags(
                             session,
                             self.edit_issue_id,
@@ -2007,3 +2284,274 @@ class AppState(rx.State):
             return rx.toast.success("Status updated.")
         finally:
             self.is_updating_status = False
+
+    def _parse_due_date(self, value: str) -> date | None:
+        return parse_iso_date(value)
+
+    def _refresh_milestone_options(self, current_id: int | None = None) -> None:
+        with rx.session() as session:
+            options = load_milestone_options(session)
+            if current_id is not None:
+                current = session.get(Milestone, current_id)
+                if current is not None and current.completed_at is not None:
+                    options = options + [completed_option(current)]
+            self.milestone_select_options = options
+
+    def _milestone_id_for_label(self, label: str) -> int | None:
+        if label in ("", NO_MILESTONE_LABEL):
+            return None
+        for item in self.milestone_select_options:
+            if item.get("label") == label:
+                found = item.get("id")
+                return int(found) if found is not None else None
+        return None
+
+    def _milestone_label_for_id(self, milestone_id: int) -> str:
+        for item in self.milestone_select_options:
+            if item.get("id") == milestone_id:
+                return str(item.get("label") or "")
+        return NO_MILESTONE_LABEL
+
+    def _on_milestone_detail_page(self) -> bool:
+        return self.router.route_id == MILESTONE_DETAIL_ROUTE
+
+    def _reload_milestone_surfaces(self) -> None:
+        self.load_milestones()
+        if self._on_milestone_detail_page():
+            self._load_milestone_detail(show_loading=False)
+
+    def load_milestones(self):
+        """Load Active/Completed Milestone cards for the list page."""
+        with rx.session() as session:
+            today = calendar_today()
+            active, completed = milestone_list_rows(session, today)
+        self.active_milestone_rows = active
+        self.completed_milestone_rows = completed
+        self.milestones_loaded = True
+
+    def load_milestone_detail(self):
+        self._load_milestone_detail(show_loading=True)
+
+    def _clear_milestone_detail(self) -> None:
+        self.milestone_detail_found = False
+        self.milestone_detail_loading = False
+        self.milestone_detail_id = 0
+        self.milestone_detail_name = ""
+        self.milestone_detail_description = ""
+        self.milestone_detail_due_label = ""
+        self.milestone_detail_due_state = ""
+        self.milestone_detail_is_completed = False
+        self.milestone_detail_completed_at = ""
+        self.milestone_detail_progress = ""
+        self.milestone_detail_active_issues = []
+        self.milestone_detail_archived_issues = []
+
+    def _load_milestone_detail(self, show_loading: bool = True):
+        if show_loading:
+            self.milestone_detail_loading = True
+            self.milestone_detail_found = False
+        raw = str(self.milestone_id or "")
+        try:
+            milestone_pk = int(raw)
+        except (TypeError, ValueError):
+            self._clear_milestone_detail()
+            return
+        with rx.session() as session:
+            milestone = milestone_by_id(session, milestone_pk)
+            if milestone is None:
+                self._clear_milestone_detail()
+                return
+            today = calendar_today()
+            due_state = milestone_due_state(
+                milestone.due_date, milestone.completed_at, today
+            )
+            assigned = issues_for_milestone(session, milestone_pk)
+            active_issues, archived_issues = milestone_issue_rows(assigned, today)
+            progress = milestone_progress(session, milestone_pk)
+            self.milestone_detail_found = True
+            self.milestone_detail_loading = False
+            self.milestone_detail_id = milestone.id or 0
+            self.milestone_detail_name = milestone.name
+            self.milestone_detail_description = milestone.description
+            self.milestone_detail_due_label = (
+                format_due_label(milestone.due_date, due_state) or "No due date"
+            )
+            self.milestone_detail_due_state = due_state
+            self.milestone_detail_is_completed = milestone.completed_at is not None
+            self.milestone_detail_completed_at = _format_date(milestone.completed_at)
+            self.milestone_detail_progress = progress["summary"]
+            self.milestone_detail_active_issues = active_issues
+            self.milestone_detail_archived_issues = archived_issues
+
+    def open_create_milestone(self):
+        self.editing_milestone_id = None
+        self.milestone_name_draft = ""
+        self.milestone_description_draft = ""
+        self.milestone_due_draft = ""
+        self.milestone_form_error = ""
+        self.show_create_milestone = True
+
+    def close_create_milestone(self):
+        self.show_create_milestone = False
+        self.milestone_form_error = ""
+
+    def set_create_milestone_open(self, is_open: bool):
+        if is_open:
+            self.open_create_milestone()
+            return
+        self.show_create_milestone = False
+        self.milestone_form_error = ""
+
+    def open_edit_milestone(self, milestone_id: int):
+        with rx.session() as session:
+            milestone = session.get(Milestone, milestone_id)
+            if milestone is None:
+                return rx.toast.error("That milestone no longer exists.")
+            if milestone.completed_at is not None:
+                return rx.toast.error("Completed milestones cannot be edited.")
+        self.editing_milestone_id = milestone.id
+        self.milestone_name_draft = milestone.name
+        self.milestone_description_draft = milestone.description
+        self.milestone_due_draft = (
+            milestone.due_date.isoformat() if milestone.due_date else ""
+        )
+        self.milestone_form_error = ""
+        self.show_edit_milestone = True
+
+    def close_edit_milestone(self):
+        self.show_edit_milestone = False
+        self.milestone_form_error = ""
+        self.editing_milestone_id = None
+
+    def set_edit_milestone_open(self, is_open: bool):
+        self.show_edit_milestone = is_open
+        if not is_open:
+            self.milestone_form_error = ""
+            self.editing_milestone_id = None
+
+    def set_milestone_name_draft(self, value: str):
+        self.milestone_name_draft = value
+        self.milestone_form_error = ""
+
+    def set_milestone_description_draft(self, value: str):
+        self.milestone_description_draft = value
+        self.milestone_form_error = ""
+
+    def set_milestone_due_draft(self, value: str):
+        self.milestone_due_draft = value
+        self.milestone_form_error = ""
+
+    def save_milestone(self):
+        if self.is_saving_milestone:
+            return
+        try:
+            due_date = self._parse_due_date(self.milestone_due_draft)
+        except ValueError:
+            self.milestone_form_error = "Due date is invalid."
+            return
+        self.is_saving_milestone = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    if self.editing_milestone_id is None:
+                        result = persist_create_milestone(
+                            session,
+                            name=self.milestone_name_draft,
+                            description=self.milestone_description_draft,
+                            due_date=due_date,
+                        )
+                    else:
+                        result = persist_update_milestone(
+                            session,
+                            self.editing_milestone_id,
+                            name=self.milestone_name_draft,
+                            description=self.milestone_description_draft,
+                            due_date=due_date,
+                        )
+                    if result.status in ("created", "updated"):
+                        session.commit()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to save milestone")
+                    return rx.toast.error("Unable to save milestone.")
+            if result.status == "invalid":
+                self.milestone_form_error = result.error or "Unable to save milestone."
+                return
+            if result.status == "missing":
+                self.show_create_milestone = False
+                self.show_edit_milestone = False
+                self._reload_milestone_surfaces()
+                return rx.toast.error("That milestone no longer exists.")
+            if result.status == "invalid_state":
+                self.show_edit_milestone = False
+                self._reload_milestone_surfaces()
+                return rx.toast.error("Completed milestones cannot be edited.")
+            self.show_create_milestone = False
+            self.show_edit_milestone = False
+            self.editing_milestone_id = None
+            self.milestone_form_error = ""
+            if result.status == "unchanged":
+                return
+            self._reload_milestone_surfaces()
+            if result.status == "created":
+                return rx.toast.success("Milestone created.")
+            return rx.toast.success("Milestone updated.")
+        finally:
+            self.is_saving_milestone = False
+
+    def complete_milestone(self, milestone_id: int):
+        if self.is_saving_milestone:
+            return
+        self.is_saving_milestone = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_complete_milestone(session, milestone_id)
+                    if result.status == "completed":
+                        session.commit()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to complete milestone")
+                    return rx.toast.error("Unable to complete milestone.")
+            if result.status == "missing":
+                self._reload_milestone_surfaces()
+                return rx.toast.error("That milestone no longer exists.")
+            self._reload_milestone_surfaces()
+            if result.status == "unchanged":
+                return
+            return rx.toast.success("Milestone completed.")
+        finally:
+            self.is_saving_milestone = False
+
+    def reopen_milestone(self, milestone_id: int):
+        if self.is_saving_milestone:
+            return
+        self.is_saving_milestone = True
+        yield
+        try:
+            with rx.session() as session:
+                try:
+                    result = persist_reopen_milestone(session, milestone_id)
+                    if result.status == "reopened":
+                        session.commit()
+                    else:
+                        session.rollback()
+                except Exception:
+                    session.rollback()
+                    logger.exception("Failed to reopen milestone")
+                    return rx.toast.error("Unable to reopen milestone.")
+            if result.status == "missing":
+                self._reload_milestone_surfaces()
+                return rx.toast.error("That milestone no longer exists.")
+            self._reload_milestone_surfaces()
+            if result.status == "unchanged":
+                return
+            return rx.toast.success("Milestone reopened.")
+        finally:
+            self.is_saving_milestone = False

@@ -153,6 +153,80 @@ def _trackr_pulse() -> rx.Component:
     )
 
 
+def _planning_fact(label: str, value, href: str | None = None) -> rx.Component:
+    body = rx.box(
+        rx.text(label, size="1", style={"color": styles.TEXT_MUTED}),
+        rx.text(
+            value,
+            size="2",
+            weight="medium",
+            class_name="mt-1",
+            style={"color": styles.TEXT_PRIMARY},
+        ),
+        class_name="min-w-0",
+    )
+    if href is None:
+        return body
+    return rx.link(body, href=href, underline="none", style=styles.LINK)
+
+
+def _planning_snapshot() -> rx.Component:
+    return rx.box(
+        rx.text(
+            "Planning",
+            size="1",
+            weight="medium",
+            style={
+                "color": styles.TEXT_MUTED,
+                "letterSpacing": "0.08em",
+                "textTransform": "uppercase",
+            },
+        ),
+        rx.grid(
+            _planning_fact("Overdue", AppState.dashboard_overdue_count),
+            _planning_fact("Due in next 7 days", AppState.dashboard_due_soon_count),
+            rx.cond(
+                AppState.dashboard_next_milestone_id > 0,
+                rx.box(
+                    rx.text(
+                        "Next milestone",
+                        size="1",
+                        style={"color": styles.TEXT_MUTED},
+                    ),
+                    rx.link(
+                        AppState.dashboard_next_milestone_name,
+                        href="/milestones/"
+                        + AppState.dashboard_next_milestone_id.to_string(),
+                        size="2",
+                        weight="medium",
+                        class_name="mt-1",
+                        underline="none",
+                        style=styles.LINK,
+                    ),
+                    rx.cond(
+                        AppState.dashboard_next_milestone_due != "",
+                        rx.text(
+                            AppState.dashboard_next_milestone_due,
+                            size="1",
+                            class_name="mt-1",
+                            style={"color": styles.TEXT_MUTED},
+                        ),
+                    ),
+                    class_name="min-w-0",
+                ),
+                _planning_fact("Next milestone", "None"),
+            ),
+            columns=rx.breakpoints(initial="1", sm="3"),
+            spacing="4",
+            width="100%",
+            class_name="mt-3",
+        ),
+        class_name="border px-6 py-5",
+        style=styles.PANEL,
+        width="100%",
+    )
+
+
 def _panel_title(text: str) -> rx.Component:
     return rx.heading(
         text,
@@ -493,6 +567,7 @@ def dashboard() -> rx.Component:
             AppState.dashboard_loaded,
             rx.vstack(
                 _trackr_pulse(),
+                _planning_snapshot(),
                 rx.grid(
                     stat_card(
                         "Open Issues",

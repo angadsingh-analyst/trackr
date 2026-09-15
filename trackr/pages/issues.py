@@ -77,6 +77,22 @@ def _issue_table_row(issue: IssueRow) -> rx.Component:
                     ),
                 ),
                 compact_tag_chips(issue),
+                rx.cond(
+                    issue["due_label"] != "",
+                    rx.text(
+                        issue["due_label"],
+                        size="1",
+                        style={"color": styles.TEXT_MUTED},
+                    ),
+                ),
+                rx.cond(
+                    issue["milestone_name"] != "",
+                    rx.text(
+                        issue["milestone_name"],
+                        size="1",
+                        style={"color": styles.TEXT_MUTED},
+                    ),
+                ),
                 spacing="1",
                 align="start",
                 class_name="min-w-0",

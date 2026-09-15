@@ -27,8 +27,9 @@ PRIORITY_FILTERS = (FILTER_ALL,) + PRIORITIES
 CATEGORY_FILTERS = (FILTER_ALL,) + CATEGORIES
 ASSIGNEE_FILTERS = (FILTER_ALL, FILTER_UNASSIGNED)
 
-SORT_OPTIONS = ("Newest", "Oldest", "Recently Updated", "Priority")
+SORT_OPTIONS = ("Newest", "Oldest", "Recently Updated", "Priority", "Due date")
 DEFAULT_SORT = "Newest"
+SORT_DUE_DATE = "Due date"
 
 # (search, status, priority, category, assignee, tag, sort, scope)
 SavedViewTuple = tuple[str, str, str, str, str, int | None, str, str]
@@ -98,6 +99,15 @@ SAVED_VIEW_NAMES = tuple(SAVED_VIEW_FILTERS)
 PRIORITY_SORT_ORDER = ("Critical", "High", "Medium", "Low")
 
 TITLE_MAX_LENGTH = 200
+MILESTONE_NAME_MAX_LENGTH = 80
+MILESTONE_DESCRIPTION_MAX_LENGTH = 500
+NO_MILESTONE_LABEL = "No milestone"
+DUE_SOON_DAYS = 7
+DUE_NONE = "none"
+DUE_OVERDUE = "overdue"
+DUE_TODAY = "due_today"
+DUE_SOON = "due_soon"
+DUE_UPCOMING = "upcoming"
 TAG_MAX_LENGTH = 32
 TAG_NORMALIZED_MAX_LENGTH = 128
 MAX_TAGS_PER_ISSUE = 5
@@ -117,6 +127,35 @@ ACTIVITY_SUBTASK_ADDED = "subtask_added"
 ACTIVITY_SUBTASK_REMOVED = "subtask_removed"
 ACTIVITY_PARENT_SET = "parent_set"
 ACTIVITY_PARENT_REMOVED = "parent_removed"
+ACTIVITY_DUE_DATE_SET = "due_date_set"
+ACTIVITY_DUE_DATE_CHANGED = "due_date_changed"
+ACTIVITY_DUE_DATE_REMOVED = "due_date_removed"
+ACTIVITY_MILESTONE_ASSIGNED = "milestone_assigned"
+ACTIVITY_MILESTONE_CHANGED = "milestone_changed"
+ACTIVITY_MILESTONE_REMOVED = "milestone_removed"
+
+TIMELINE_CATEGORY_ALL = "All"
+TIMELINE_CATEGORY_WORKFLOW = "Workflow"
+TIMELINE_CATEGORY_PLANNING = "Planning"
+TIMELINE_CATEGORY_METADATA = "Metadata"
+TIMELINE_CATEGORY_RELATIONSHIPS = "Relationships"
+TIMELINE_CATEGORY_LIFECYCLE = "Lifecycle"
+TIMELINE_CATEGORIES = (
+    TIMELINE_CATEGORY_ALL,
+    TIMELINE_CATEGORY_WORKFLOW,
+    TIMELINE_CATEGORY_PLANNING,
+    TIMELINE_CATEGORY_METADATA,
+    TIMELINE_CATEGORY_RELATIONSHIPS,
+    TIMELINE_CATEGORY_LIFECYCLE,
+)
+TIMELINE_EMPTY = {
+    TIMELINE_CATEGORY_ALL: "No activity recorded yet.",
+    TIMELINE_CATEGORY_WORKFLOW: "No Workflow activity yet.",
+    TIMELINE_CATEGORY_PLANNING: "No Planning activity yet.",
+    TIMELINE_CATEGORY_METADATA: "No Metadata activity yet.",
+    TIMELINE_CATEGORY_RELATIONSHIPS: "No Relationships activity yet.",
+    TIMELINE_CATEGORY_LIFECYCLE: "No Lifecycle activity yet.",
+}
 
 RELATION_BLOCKS = "blocks"
 RELATION_RELATES_TO = "relates_to"

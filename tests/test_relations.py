@@ -326,7 +326,7 @@ def test_demo_seed_graph_invariants(seeded_session):
     assert len(issues) == 30
     assert len(relations) == 7
     assert len(parented) == 5
-    assert len(activity) == 92
+    assert len(activity) == 102
     assert {(issue.id, issue.parent_issue_id) for issue in parented} == set(
         DEMO_ISSUE_PARENTS
     )

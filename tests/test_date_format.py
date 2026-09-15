@@ -1,6 +1,6 @@
 """Cross-platform UI date formatting. Avoid POSIX-only strftime flags."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 from trackr.state import _format_date, _format_datetime
 
@@ -12,6 +12,7 @@ def test_format_date_none():
 def test_format_date_unpadded_and_padded_day():
     assert _format_date(datetime(2026, 9, 4)) == "4 Sep 2026"
     assert _format_date(datetime(2026, 9, 14)) == "14 Sep 2026"
+    assert _format_date(date(2026, 9, 4)) == "4 Sep 2026"
 
 
 def test_format_datetime_none():

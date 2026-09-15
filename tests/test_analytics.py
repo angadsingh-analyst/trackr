@@ -237,3 +237,27 @@ def test_parent_children_and_relations_do_not_multiply_kpis(session):
     assert resolved == 0
     assert len(unresolved_issue_rows(session)) == 4
     assert critical_unresolved(session) == (0, 0.0)
+
+
+def test_due_and_milestone_metadata_do_not_change_kpis(seeded_session):
+    from datetime import date
+
+    from trackr.models import Issue
+    from trackr.services.milestones import create_milestone
+
+    baseline_summary = status_summary(seeded_session)
+    baseline_critical = critical_unresolved(seeded_session)
+    baseline_unresolved = unresolved_issue_rows(seeded_session)
+    baseline_active = most_active_issues(seeded_session)
+    baseline_reopened = reopened_issue_count(seeded_session)
+    milestone = create_milestone(seeded_session, name="Extra").milestone
+    issue = seeded_session.get(Issue, 1)
+    issue.due_date = date(2026, 9, 1)
+    issue.milestone_id = milestone.id
+    seeded_session.add(issue)
+    seeded_session.commit()
+    assert status_summary(seeded_session) == baseline_summary
+    assert critical_unresolved(seeded_session) == baseline_critical
+    assert unresolved_issue_rows(seeded_session) == baseline_unresolved
+    assert most_active_issues(seeded_session) == baseline_active
+    assert reopened_issue_count(seeded_session) == baseline_reopened

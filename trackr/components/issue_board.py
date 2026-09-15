@@ -159,6 +159,14 @@ def _board_card(issue: IssueRow) -> rx.Component:
             ),
         ),
         _title_block(issue),
+        rx.cond(
+            issue["due_label"] != "",
+            rx.text(
+                issue["due_label"],
+                size="1",
+                style={"color": styles.TEXT_MUTED},
+            ),
+        ),
         compact_tag_chips(issue),
         rx.flex(
             priority_badge(issue["priority"]),

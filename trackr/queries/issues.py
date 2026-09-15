@@ -11,6 +11,7 @@ from trackr.constants import (
     PRIORITY_SORT_ORDER,
     SCOPE_ACTIVE,
     SCOPE_ARCHIVED,
+    SORT_DUE_DATE,
 )
 from trackr.issue_search import search_match_clause, search_relevance_clause
 from trackr.models import Issue, IssueTag
@@ -83,6 +84,9 @@ def filtered_issue_statement(
             else_=len(PRIORITY_SORT_ORDER),
         )
         sort_columns = (priority_rank, Issue.created_at.desc())
+    elif sort_option == SORT_DUE_DATE:
+        undated = case((Issue.due_date.is_(None), 1), else_=0)
+        sort_columns = (undated.asc(), Issue.due_date.asc(), Issue.created_at.desc())
     else:
         sort_columns = (Issue.created_at.desc(),)
 

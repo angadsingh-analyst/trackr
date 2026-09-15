@@ -46,7 +46,8 @@ def test_issues_csv_special_cells():
     text = issues_csv([issue, issue2])
     header = text.splitlines()[0]
     assert header == ",".join(CSV_COLUMNS)
-    assert CSV_COLUMNS[-1] == "Tags"
+    assert CSV_COLUMNS[-2:] == ("Due Date", "Milestone")
+    assert CSV_COLUMNS[-3] == "Tags"
     assert "match_excerpt" not in text
     assert "Say" in text
     assert "hello" in text
@@ -73,3 +74,62 @@ def test_csv_population_matches_filter(seeded_session):
     exported_ids = [int(line.split(",")[0]) for line in text.splitlines()[1:]]
     assert exported_ids == [row.id for row in rows]
     assert "Matched in description" not in text
+
+
+def test_csv_planning_columns_and_archived(seeded_session):
+    from trackr.constants import SCOPE_ARCHIVED
+    from trackr.queries.milestones import milestones_by_ids
+
+    active = list(
+        seeded_session.exec(
+            filtered_issue_statement(
+                "",
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                None,
+                DEFAULT_SORT,
+            )
+        ).all()
+    )
+    names = {
+        milestone_id: milestone.name
+        for milestone_id, milestone in milestones_by_ids(
+            seeded_session,
+            [issue.milestone_id for issue in active if issue.milestone_id],
+        ).items()
+    }
+    text = issues_csv(active, milestone_names=names)
+    header = text.splitlines()[0].split(",")
+    assert header[-3:] == ["Tags", "Due Date", "Milestone"]
+    lines = {int(line.split(",")[0]): line for line in text.splitlines()[1:]}
+    assert "2026-09-07" in lines[1]
+    assert lines[1].endswith(",")
+    assert "Export Reliability" in lines[2]
+    archived = list(
+        seeded_session.exec(
+            filtered_issue_statement(
+                "",
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                FILTER_ALL,
+                None,
+                DEFAULT_SORT,
+                SCOPE_ARCHIVED,
+            )
+        ).all()
+    )
+    archived_text = issues_csv(
+        archived,
+        milestone_names={
+            milestone_id: milestone.name
+            for milestone_id, milestone in milestones_by_ids(
+                seeded_session,
+                [issue.milestone_id for issue in archived if issue.milestone_id],
+            ).items()
+        },
+    )
+    assert "Data Integrity" in archived_text
+    assert "2026-08-31" in archived_text
